@@ -8,6 +8,8 @@ import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse_widgets.dart';
 import 'package:flutter_hbb/mobile/widgets/custom_shortcuts.dart';
+import 'package:flutter_hbb/mobile/widgets/uu_cloud.dart';
+import 'package:flutter_hbb/mobile/widgets/uu_remote_toolbar.dart';
 import 'package:flutter_hbb/mobile/widgets/gesture_help.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_keyboard_visibility/flutter_keyboard_visibility.dart';
@@ -166,6 +168,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         registerSessionShortcutActions(gFFI);
         _registerMobileChatShortcut();
         registerToolbarShortcuts(context, widget.id, gFFI);
+        // Give the session a moment to settle before asking the remote side.
+        Future.delayed(const Duration(milliseconds: 800), () {
+          if (mounted) uuAutoEnablePrivacyMode(gFFI, widget.id);
+        });
       }
     });
     WidgetsBinding.instance.addObserver(this);
@@ -215,6 +221,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     gFFI.dialogManager.dismissAll();
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
         overlays: SystemUiOverlay.values);
+    // Undo "Rotate screen" from the operation panel.
+    await SystemChrome.setPreferredOrientations([]);
     WakelockManager.disable(_uniqueKey);
     await keyboardSubscription.cancel();
     removeSharedStates(widget.id);
@@ -483,11 +491,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     });
   }
 
-  Widget _bottomWidget() => _showGestureHelp
-      ? getGestureHelp()
-      : (_showBar && gFFI.ffiModel.pi.displays.isNotEmpty
-          ? getBottomAppBar()
-          : Offstage());
+  // rustdesk-UU: the session controls live in the labeled toolbar
+  // (`_buildUuToolbar`); the bottom bar only shows the gesture help.
+  Widget _bottomWidget() => _showGestureHelp ? getGestureHelp() : Offstage();
 
   @override
   Widget build(BuildContext context) {
@@ -512,7 +518,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                   child: Icon(
                     (keyboardIsVisible || _showGestureHelp)
                         ? Icons.expand_more
-                        : Icons.expand_less,
+                        // Brings the toolbar back: a right rail in landscape.
+                        : MediaQuery.of(context).orientation ==
+                                Orientation.landscape
+                            ? Icons.chevron_left
+                            : Icons.expand_less,
                     color: Colors.white,
                   ),
                   backgroundColor: MyTheme.accent,
@@ -546,7 +556,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       : Offstage(),
                 ],
               )),
-          body: Obx(
+          // `expand` keeps the canvas at the full body size, as before the Stack.
+          body: Stack(fit: StackFit.expand, children: [
+            Obx(
             () => getRawPointerAndKeyBody(Overlay(
               initialEntries: [
                 OverlayEntry(builder: (context) {
@@ -580,8 +592,123 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 })
               ],
             )),
-          )),
+          ),
+            ..._buildUuToolbar(keyboardIsVisible),
+          ])),
     );
+  }
+
+  /// The labeled toolbar: a rail on the right in landscape, a bar at the
+  /// bottom in portrait. It sits above the canvas, so touches on it never
+  /// reach the remote side.
+  List<Widget> _buildUuToolbar(bool keyboardIsVisible) {
+    if (isWebDesktop || !_showBar || _showGestureHelp || keyboardIsVisible) {
+      return [];
+    }
+    final landscape =
+        MediaQuery.of(context).orientation == Orientation.landscape;
+    final toolbar = Obx(() {
+      final ffiModel = gFFI.ffiModel;
+      if (ffiModel.pi.isSet.isFalse ||
+          ffiModel.waitForFirstImage.isTrue ||
+          ffiModel.pi.displays.isEmpty) {
+        return const SizedBox.shrink();
+      }
+      return UuToolbar(vertical: landscape, items: _uuToolbarItems(landscape));
+    });
+    return [
+      landscape
+          ? Positioned(right: 0, top: 0, bottom: 0, child: toolbar)
+          : Positioned(left: 0, right: 0, bottom: 0, child: toolbar),
+    ];
+  }
+
+  List<UuToolbarItem> _uuToolbarItems(bool landscape) {
+    final ffiModel = gFFI.ffiModel;
+    final canType = !ffiModel.viewOnly && ffiModel.keyboard;
+    final platform = ffiModel.pi.platform;
+    final isWinPeer = platform == kPeerPlatformWindows;
+    final isMacPeer = platform == kPeerPlatformMacOS;
+    return [
+      UuToolbarItem(Icons.tune, translate('Controls'), _openOperationPanel),
+      if (canType)
+        UuToolbarItem(
+            Icons.keyboard_outlined, translate('Keyboard'), openKeyboard),
+      if (canType && ffiModel.isPeerAndroid)
+        UuToolbarItem(Icons.smartphone, translate('Navigation keys'),
+            () => gFFI.dialogManager.toggleMobileActionsOverlay(ffi: gFFI)),
+      if (canType && !ffiModel.isPeerAndroid)
+        UuToolbarItem(
+            Icons.bolt,
+            translate('Quick commands'),
+            () => showCustomShortcutsSheet(context, inputModel,
+                isMac: isMacPeer)),
+      if (canType && isWinPeer)
+        UuToolbarItem(
+            Icons.desktop_windows_outlined,
+            translate('Show desktop'),
+            () => sendCustomShortcut(inputModel,
+                const CustomShortcut(name: '', win: true, key: 'VK_D'))),
+      if (canType && isWinPeer)
+        UuToolbarItem(
+            Icons.grid_view,
+            translate('All windows'),
+            () => sendCustomShortcut(inputModel,
+                const CustomShortcut(name: '', win: true, key: 'VK_TAB'))),
+      UuToolbarItem(landscape ? Icons.chevron_right : Icons.expand_more,
+          translate('Hide toolbar'), () => setState(() => _showBar = false)),
+    ];
+  }
+
+  void _openOperationPanel() {
+    setState(() => _showEdit = false);
+    final ffiModel = gFFI.ffiModel;
+    showUuOperationPanel(
+      context,
+      UuOperationActions(
+        ffi: gFFI,
+        peerId: widget.id,
+        onExit: () => clientClose(sessionId, gFFI),
+        onRotate: _rotateScreen,
+        onGestureHelp: () => setState(() => _showGestureHelp = true),
+        onMoreActions: () => showActions(widget.id),
+        onDisplaySettings: bind.mainGetBuildinOption(
+                    key: kOptionHideToolbarDisplaySettings) !=
+                'Y'
+            ? () => showOptions(context, widget.id, gFFI.dialogManager)
+            : null,
+        onChat: isWeb ? null : _openChat,
+        showModeControls: !ffiModel.viewOnly &&
+            ffiModel.keyboard &&
+            bind.mainGetBuildinOption(
+                    key: kOptionHideToolbarKeyboardSettings) !=
+                'Y',
+        onModeChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
+  /// Switches between portrait and landscape; the page resets it on exit.
+  void _rotateScreen() {
+    final landscape =
+        MediaQuery.of(context).orientation == Orientation.landscape;
+    SystemChrome.setPreferredOrientations(landscape
+        ? [DeviceOrientation.portraitUp]
+        : [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]);
+  }
+
+  Future<void> _openChat() async {
+    final supportsVoiceCall = isAndroid &&
+        await gFFI.invokeMethod("get_value", "KEY_IS_SUPPORT_VOICE_CALL") ==
+            true;
+    if (!mounted) return;
+    if (supportsVoiceCall) {
+      showChatOptions(widget.id);
+    } else {
+      onPressedTextChat(widget.id);
+    }
   }
 
   bool _handleLocalKeyEvent(KeyEvent event) => handleMobileLocalKeyEvent(event,
@@ -1035,6 +1162,8 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
   void initState() {
     super.initState();
     CustomShortcutStore.shortcuts.addListener(_onShortcutsChanged);
+    // Pick up quick commands changed on other devices.
+    if (UuCloudSync.instance.enabled) UuCloudSync.instance.sync();
   }
 
   @override

@@ -1217,6 +1217,13 @@ class FfiModel with ChangeNotifier {
       String link,
       bool hasRetry,
       OverlayDialogManager dialogManager) {
+    // rustdesk-UU: on mobile, success notices are a toast rather than a dialog
+    // to dismiss, since privacy mode is turned on automatically on connect.
+    if (isMobile &&
+        (text == 'Enter privacy mode' || text == 'Exit privacy mode')) {
+      showToast(translate(text));
+      return;
+    }
     // There are display changes on the remote side,
     // which will cause some messages to refresh the canvas and dismiss dialogs.
     // So we add a delay here to ensure the dialog is displayed.

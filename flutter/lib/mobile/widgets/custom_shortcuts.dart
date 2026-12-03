@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/mobile/widgets/uu_cloud.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
@@ -204,12 +205,22 @@ class CustomShortcutStore {
     return List.unmodifiable(_defaults);
   }
 
-  static Future<void> _save(List<CustomShortcut> list) async {
+  /// Whether this device has ever saved its own list (not just the defaults).
+  static bool get hasSavedList =>
+      bind.mainGetLocalOption(key: _kOptionKey).isNotEmpty;
+
+  static Future<void> _save(List<CustomShortcut> list,
+      {bool fromCloud = false}) async {
     shortcuts.value = List.unmodifiable(list);
     await bind.mainSetLocalOption(
         key: _kOptionKey,
         value: jsonEncode(list.map((e) => e.toJson()).toList()));
+    if (!fromCloud) UuCloudSync.instance.onLocalChange();
   }
+
+  /// Replaces the list with one from uu-cloud without marking it as a local edit.
+  static Future<void> replaceFromCloud(List<CustomShortcut> list) =>
+      _save(list, fromCloud: true);
 
   static Future<void> add(CustomShortcut s) =>
       _save([...shortcuts.value, s]);
@@ -233,6 +244,7 @@ class CustomShortcutStore {
 Future<void> showCustomShortcutsSheet(
     BuildContext context, InputModel inputModel,
     {bool isMac = false}) {
+  if (UuCloudSync.instance.enabled) UuCloudSync.instance.sync();
   return showModalBottomSheet(
     context: context,
     backgroundColor: _kPanelColor,
@@ -291,6 +303,18 @@ class _CustomShortcutsSheet extends StatelessWidget {
                           fontSize: 16,
                           fontWeight: FontWeight.w600)),
                   const Spacer(),
+                  ValueListenableBuilder<String>(
+                    valueListenable: UuCloudSync.instance.status,
+                    builder: (context, _, __) => IconButton(
+                      icon: Icon(
+                          UuCloudSync.instance.enabled
+                              ? Icons.cloud_done
+                              : Icons.cloud_outlined,
+                          color: Colors.white),
+                      tooltip: translate('Cloud sync'),
+                      onPressed: () => showUuCloudDialog(context),
+                    ),
+                  ),
                   IconButton(
                     icon: const Icon(Icons.add, color: Colors.white),
                     tooltip: translate('Add quick command'),

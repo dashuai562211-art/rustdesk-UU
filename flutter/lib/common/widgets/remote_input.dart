@@ -88,7 +88,7 @@ enum _TwoFingerMode { undecided, scroll, zoom }
 /// mouseMode only:
 ///   DoubleFiner -> right click
 ///   HoldDrag -> left drag
-///   Hold one finger still for 1.5s -> left drag (with an on-screen hint)
+///   Hold one finger still for 0.8s -> left drag (with an on-screen hint)
 ///   Two fingers moving together -> mouse wheel; pinching -> canvas zoom
 class _RawTouchGestureDetectorRegionState
     extends State<RawTouchGestureDetectorRegion> {
@@ -117,7 +117,7 @@ class _RawTouchGestureDetectorRegionState
 
   // Mobile mouse mode: hold one finger still for [_kHoldToDragDelay] to press
   // the left button, then move the finger to drag. Lifting releases it.
-  static const Duration _kHoldToDragDelay = Duration(milliseconds: 1500);
+  static const Duration _kHoldToDragDelay = Duration(milliseconds: 800);
   Timer? _holdToDragTimer;
   bool _holdToDragActive = false;
   Offset _holdToDragOrigin = Offset.zero;
@@ -127,8 +127,10 @@ class _RawTouchGestureDetectorRegionState
   // Mobile mouse mode: the first clear two-finger movement decides between
   // scrolling (fingers move together) and zooming the canvas (fingers pinch).
   // The choice lasts until the fingers lift.
-  static const double _kPinchDecideThreshold = 0.08;
-  static const double _kScrollDecideDistance = 12.0;
+  // A pinch must change the finger span by 15% before it counts as zoom, so
+  // fingers drifting apart a little while scrolling keep scrolling.
+  static const double _kPinchDecideThreshold = 0.15;
+  static const double _kScrollDecideDistance = 10.0;
   // Finger travel in logical pixels per mouse wheel notch.
   static const double _kTwoFingerScrollStep = 20.0;
   _TwoFingerMode _twoFingerMode = _TwoFingerMode.undecided;
@@ -422,7 +424,7 @@ class _RawTouchGestureDetectorRegionState
         }
       } else {
         // Mobile mouse mode: long press no longer right-clicks (a two-finger
-        // tap does). Keeping the finger down until 1.5s starts a drag instead,
+        // tap does). Keeping the finger down until 0.8s starts a drag instead,
         // see `_onHoldToDragTimeout`.
         return;
       }
@@ -680,8 +682,12 @@ class _RawTouchGestureDetectorRegionState
       // mobile
       ffi.canvasModel.updateScale(d.scale / _scale, d.focalPoint);
       _scale = d.scale;
-      ffi.canvasModel.panX(d.focalPointDelta.dx);
-      ffi.canvasModel.panY(d.focalPointDelta.dy);
+      // In mouse mode the canvas moves with three fingers only, so a
+      // two-finger scroll that drifts into a pinch never drags the screen.
+      if (!_useTwoFingerScroll) {
+        ffi.canvasModel.panX(d.focalPointDelta.dx);
+        ffi.canvasModel.panY(d.focalPointDelta.dy);
+      }
     }
   }
 
@@ -708,18 +714,24 @@ class _RawTouchGestureDetectorRegionState
   }
 
   get onHoldDragCancel => null;
-  get onThreeFingerVerticalDragUpdate => ffi.ffiModel.isPeerAndroid
-      ? null
-      : (d) {
-          _mouseScrollIntegral += d.delta.dy / 4;
-          if (_mouseScrollIntegral > 1) {
-            inputModel.scroll(1);
-            _mouseScrollIntegral = 0;
-          } else if (_mouseScrollIntegral < -1) {
-            inputModel.scroll(-1);
-            _mouseScrollIntegral = 0;
-          }
-        };
+  get onThreeFingerVerticalDragUpdate => (DragUpdateDetails d) {
+        // Mobile mouse mode: three fingers move the canvas, two fingers scroll.
+        if (_isMobileMouseMode) {
+          if (canvasLocked) return;
+          ffi.canvasModel.panX(d.delta.dx);
+          ffi.canvasModel.panY(d.delta.dy);
+          return;
+        }
+        if (ffi.ffiModel.isPeerAndroid) return;
+        _mouseScrollIntegral += d.delta.dy / 4;
+        if (_mouseScrollIntegral > 1) {
+          inputModel.scroll(1);
+          _mouseScrollIntegral = 0;
+        } else if (_mouseScrollIntegral < -1) {
+          inputModel.scroll(-1);
+          _mouseScrollIntegral = 0;
+        }
+      };
 
   makeGestures(BuildContext context) {
     return <Type, GestureRecognizerFactory>{

@@ -326,7 +326,7 @@ class _GestureHelpState extends State<GestureHelp> {
                           GestureInfo(
                               width,
                               GestureIcons.iconGesturePressHold,
-                              translate("Hold 1.5s & Move"),
+                              translate("Hold 0.8s & Move"),
                               translate("Mouse Drag")),
                           GestureInfo(
                               width,
@@ -338,6 +338,11 @@ class _GestureHelpState extends State<GestureHelp> {
                               GestureIcons.iconGestureFSwipeRight,
                               translate("One-Finger Move"),
                               translate("Move cursor")),
+                          GestureInfo(
+                              width,
+                              GestureIcons.iconGestureFThreeFingers,
+                              translate("Three-Finger Move"),
+                              translate("Canvas Move")),
                           GestureInfo(
                               width,
                               GestureIcons.iconGesturePinch,
