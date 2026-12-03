@@ -7,6 +7,7 @@ import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse_widgets.dart';
+import 'package:flutter_hbb/mobile/widgets/custom_shortcuts.dart';
 import 'package:flutter_hbb/mobile/widgets/gesture_help.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_keyboard_visibility/flutter_keyboard_visibility.dart';
@@ -611,7 +612,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         mainAxisSize: MainAxisSize.max,
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: <Widget>[
-          Row(
+          // Scrolls instead of overflowing when the icons don't fit (narrow phones).
+          Flexible(
+              child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
               children: <Widget>[
                     IconButton(
                       color: Colors.white,
@@ -663,6 +668,17 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                   onPressed: () => setState(
                                       () => _showGestureHelp = !_showGestureHelp),
                                 ),
+                              IconButton(
+                                color: Colors.white,
+                                icon: const Icon(Icons.bolt),
+                                tooltip: translate('Quick commands'),
+                                onPressed: () {
+                                  setState(() => _showEdit = false);
+                                  showCustomShortcutsSheet(context, inputModel,
+                                      isMac: gFFI.ffiModel.pi.platform ==
+                                          kPeerPlatformMacOS);
+                                },
+                              ),
                             ]) +
                   (isWeb
                       ? []
@@ -692,7 +708,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         showActions(widget.id);
                       },
                     ),
-                  ]),
+                  ]))),
           Obx(() => IconButton(
                 color: Colors.white,
                 icon: Icon(Icons.expand_more),
@@ -1008,11 +1024,28 @@ class KeyHelpTools extends StatefulWidget {
 class _KeyHelpToolsState extends State<KeyHelpTools> {
   var _more = true;
   var _fn = false;
+  var _quick = false;
   var _pin = false;
   final _keyboardVisibilityController = KeyboardVisibilityController();
   final _key = GlobalKey();
 
   InputModel get inputModel => gFFI.inputModel;
+
+  @override
+  void initState() {
+    super.initState();
+    CustomShortcutStore.shortcuts.addListener(_onShortcutsChanged);
+  }
+
+  @override
+  void dispose() {
+    CustomShortcutStore.shortcuts.removeListener(_onShortcutsChanged);
+    super.dispose();
+  }
+
+  void _onShortcutsChanged() {
+    if (mounted) setState(() {});
+  }
 
   Widget wrap(String text, void Function() onPressed,
       {bool? active, IconData? icon}) {
@@ -1090,10 +1123,23 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
                   _fn = !_fn;
                   if (_fn) {
                     _more = false;
+                    _quick = false;
                   }
                 },
               ),
           active: _fn),
+      wrap(
+          'Quick commands',
+          () => setState(
+                () {
+                  _quick = !_quick;
+                  if (_quick) {
+                    _fn = false;
+                    _more = false;
+                  }
+                },
+              ),
+          active: _quick),
       wrap(
           '',
           () => setState(
@@ -1108,6 +1154,7 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
                   _more = !_more;
                   if (_more) {
                     _fn = false;
+                    _quick = false;
                   }
                 },
               ),
@@ -1122,6 +1169,18 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
         inputModel.inputKey('VK_$name');
       }));
     }
+    final quick = <Widget>[
+      SizedBox(width: 9999),
+      for (final s in CustomShortcutStore.shortcuts.value)
+        wrap(s.displayName(isMac: isMac), () {
+          sendCustomShortcut(inputModel, s);
+          HapticFeedback.lightImpact();
+        }),
+      wrap('', () => editCustomShortcut(context, isMac: isMac),
+          icon: Icons.add),
+      wrap('', () => showCustomShortcutsSheet(context, inputModel, isMac: isMac),
+          icon: Icons.edit),
+    ];
     final more = <Widget>[
       SizedBox(width: 9999),
       wrap('Esc', () {
@@ -1210,6 +1269,7 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
               modifiers +
               keys +
               (_fn ? fn : []) +
+              (_quick ? quick : []) +
               (_more ? more : []),
         ));
   }

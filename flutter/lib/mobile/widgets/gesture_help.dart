@@ -320,24 +320,24 @@ class _GestureHelpState extends State<GestureHelp> {
                               translate("Left Mouse")),
                           GestureInfo(
                               width,
-                              GestureIcons.iconGesturePressHold,
-                              translate("One-Long Tap"),
+                              GestureIcons.iconGestureFTap_,
+                              translate("Two-Finger Tap"),
                               translate("Right Mouse")),
                           GestureInfo(
                               width,
-                              GestureIcons.iconGestureFSwipeRight,
-                              translate("Double Tap & Move"),
+                              GestureIcons.iconGesturePressHold,
+                              translate("Hold 1.5s & Move"),
                               translate("Mouse Drag")),
                           GestureInfo(
                               width,
-                              GestureIcons.iconGestureFThreeFingers,
-                              translate("Three-Finger vertically"),
+                              GestureIcons.iconGestureFDragUpDown_,
+                              translate("Two-Finger Move"),
                               translate("Mouse Wheel")),
                           GestureInfo(
                               width,
-                              GestureIcons.iconGestureFDrag,
-                              translate("Two-Finger Move"),
-                              translate("Canvas Move")),
+                              GestureIcons.iconGestureFSwipeRight,
+                              translate("One-Finger Move"),
+                              translate("Move cursor")),
                           GestureInfo(
                               width,
                               GestureIcons.iconGesturePinch,

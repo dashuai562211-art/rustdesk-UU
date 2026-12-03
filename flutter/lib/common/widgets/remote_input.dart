@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -76,6 +77,8 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
       _RawTouchGestureDetectorRegionState();
 }
 
+enum _TwoFingerMode { undecided, scroll, zoom }
+
 /// touchMode only:
 ///   LongPress -> right click
 ///   OneFingerPan -> start/end -> left down start/end
@@ -85,6 +88,8 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
 /// mouseMode only:
 ///   DoubleFiner -> right click
 ///   HoldDrag -> left drag
+///   Hold one finger still for 1.5s -> left drag (with an on-screen hint)
+///   Two fingers moving together -> mouse wheel; pinching -> canvas zoom
 class _RawTouchGestureDetectorRegionState
     extends State<RawTouchGestureDetectorRegion> {
   Offset _cacheLongPressPosition = Offset(0, 0);
@@ -110,12 +115,145 @@ class _RawTouchGestureDetectorRegionState
   // Cache global position for onTap (which lacks position info).
   Offset? _lastTapDownGlobalPosition;
 
+  // Mobile mouse mode: hold one finger still for [_kHoldToDragDelay] to press
+  // the left button, then move the finger to drag. Lifting releases it.
+  static const Duration _kHoldToDragDelay = Duration(milliseconds: 1500);
+  Timer? _holdToDragTimer;
+  bool _holdToDragActive = false;
+  Offset _holdToDragOrigin = Offset.zero;
+  Offset _holdToDragLastPos = Offset.zero;
+  OverlayEntry? _holdToDragHint;
+
+  // Mobile mouse mode: the first clear two-finger movement decides between
+  // scrolling (fingers move together) and zooming the canvas (fingers pinch).
+  // The choice lasts until the fingers lift.
+  static const double _kPinchDecideThreshold = 0.08;
+  static const double _kScrollDecideDistance = 12.0;
+  // Finger travel in logical pixels per mouse wheel notch.
+  static const double _kTwoFingerScrollStep = 20.0;
+  _TwoFingerMode _twoFingerMode = _TwoFingerMode.undecided;
+  Offset _twoFingerTravel = Offset.zero;
+  double _twoFingerScrollIntegral = 0;
+
   FFI get ffi => widget.ffi;
   FfiModel get ffiModel => widget.ffiModel;
   InputModel get inputModel => widget.inputModel;
   bool get handleTouch => (isDesktop || isWebDesktop) || ffiModel.touchMode;
   SessionID get sessionId => ffi.sessionId;
   bool get canvasLocked => isMobile && ffi.canvasModel.locked;
+  bool get _isMobileMouseMode => isMobile && !ffiModel.touchMode;
+  // Android peers ignore wheel events, so keep pinch/pan for them.
+  bool get _useTwoFingerScroll =>
+      _isMobileMouseMode && !ffiModel.isPeerAndroid && !widget.isCamera;
+
+  @override
+  void dispose() {
+    _cancelHoldToDragTimer();
+    _hideHoldToDragHint();
+    if (_holdToDragActive) {
+      _holdToDragActive = false;
+      inputModel.sendMouse('up', MouseButtons.left);
+    }
+    super.dispose();
+  }
+
+  void _startHoldToDragTimer(Offset localPosition) {
+    _cancelHoldToDragTimer();
+    _holdToDragOrigin = localPosition;
+    _holdToDragLastPos = localPosition;
+    _holdToDragTimer = Timer(_kHoldToDragDelay, _onHoldToDragTimeout);
+  }
+
+  void _cancelHoldToDragTimer() {
+    _holdToDragTimer?.cancel();
+    _holdToDragTimer = null;
+  }
+
+  Future<void> _onHoldToDragTimeout() async {
+    _holdToDragTimer = null;
+    if (!mounted || handleTouch || isSpecialHoldDragActive) return;
+    if (shouldBlockMouseModeEvent()) return;
+    _holdToDragActive = true;
+    HapticFeedback.mediumImpact();
+    _showHoldToDragHint();
+    await inputModel.sendMouse('down', MouseButtons.left);
+  }
+
+  Future<void> _endHoldToDrag() async {
+    _cancelHoldToDragTimer();
+    _hideHoldToDragHint();
+    if (_holdToDragActive) {
+      _holdToDragActive = false;
+      await inputModel.sendMouse('up', MouseButtons.left);
+    }
+  }
+
+  Future<void> _onMouseModeLongPressMove(Offset pos) async {
+    if (isSpecialHoldDragActive) return;
+    final delta = pos - _holdToDragLastPos;
+    _holdToDragLastPos = pos;
+    if (!_holdToDragActive && _holdToDragTimer != null) {
+      // Still waiting for the hold to finish. Moving away gives up the drag
+      // and the finger just moves the cursor, like a normal one-finger slide.
+      if ((pos - _holdToDragOrigin).distance <= kTouchSlop) return;
+      _cancelHoldToDragTimer();
+    }
+    if (inputModel.relativeMouseMode.value) {
+      await inputModel.sendMobileRelativeMouseMove(delta.dx, delta.dy);
+    } else {
+      await ffi.cursorModel.updatePan(delta, pos, false);
+    }
+  }
+
+  void _showHoldToDragHint() {
+    _hideHoldToDragHint();
+    final overlay = Overlay.maybeOf(context, rootOverlay: true);
+    if (overlay == null) return;
+    final entry = OverlayEntry(
+      builder: (context) => IgnorePointer(
+        child: SafeArea(
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: Padding(
+              padding: const EdgeInsets.only(top: 48),
+              child: Material(
+                color: Colors.transparent,
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xCC1F2329),
+                    borderRadius: BorderRadius.circular(22),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.open_with,
+                          color: Colors.white, size: 18),
+                      const SizedBox(width: 8),
+                      Text(
+                        translate(
+                            'Drag mode on: move your finger to drag, lift to release'),
+                        style:
+                            const TextStyle(color: Colors.white, fontSize: 14),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    overlay.insert(entry);
+    _holdToDragHint = entry;
+  }
+
+  void _hideHoldToDragHint() {
+    _holdToDragHint?.remove();
+    _holdToDragHint = null;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -248,16 +386,26 @@ class _RawTouchGestureDetectorRegionState
       }
     } else {
       _lastTapDownPositionForMouseMode = d.localPosition;
+      if (_isMobileMouseMode && !isSpecialHoldDragActive) {
+        _startHoldToDragTimer(d.localPosition);
+      }
     }
   }
 
   onLongPressUp() async {
+    if (!handleTouch) {
+      await _endHoldToDrag();
+      return;
+    }
     if (isNotTouchBasedDevice()) {
       return;
     }
-    if (handleTouch) {
-      await inputModel.tapUp(MouseButtons.left);
-    }
+    await inputModel.tapUp(MouseButtons.left);
+  }
+
+  // Called when the finger lifts or moves away before the long press triggers.
+  onLongPressCancel() async {
+    await _endHoldToDrag();
   }
 
   // for mobiles
@@ -273,9 +421,10 @@ class _RawTouchGestureDetectorRegionState
           return;
         }
       } else {
-        if (shouldBlockMouseModeEvent()) {
-          return;
-        }
+        // Mobile mouse mode: long press no longer right-clicks (a two-finger
+        // tap does). Keeping the finger down until 1.5s starts a drag instead,
+        // see `_onHoldToDragTimeout`.
+        return;
       }
       await inputModel.tap(MouseButtons.right);
     } else {
@@ -286,15 +435,20 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onLongPressMoveUpdate(LongPressMoveUpdateDetails d) async {
-    if (!ffiModel.isPeerMobile || isNotTouchBasedDevice()) {
+    if (isNotTouchBasedDevice()) {
       return;
     }
-    if (handleTouch) {
-      if (!ffi.cursorModel.isInRemoteRect(d.localPosition)) {
-        return;
-      }
-      await ffi.cursorModel.move(d.localPosition.dx, d.localPosition.dy);
+    if (!handleTouch) {
+      await _onMouseModeLongPressMove(d.localPosition);
+      return;
     }
+    if (!ffiModel.isPeerMobile) {
+      return;
+    }
+    if (!ffi.cursorModel.isInRemoteRect(d.localPosition)) {
+      return;
+    }
+    await ffi.cursorModel.move(d.localPosition.dx, d.localPosition.dy);
   }
 
   onDoubleFinerTapDown(TapDownDetails d) async {
@@ -302,6 +456,8 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
+    // A second finger landed: this is a two-finger gesture, not a hold-to-drag.
+    if (!_holdToDragActive) _cancelHoldToDragTimer();
     _doubleFinerTapPosition = d.localPosition;
     // ignore for desktop and mobile
   }
@@ -408,6 +564,10 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
+    // The hold-to-drag finger is already moving the cursor.
+    if (_holdToDragActive) {
+      return;
+    }
     if (ffi.cursorModel.shouldBlock(d.localPosition.dx, d.localPosition.dy)) {
       return;
     }
@@ -452,6 +612,10 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
+    if (!_holdToDragActive) _cancelHoldToDragTimer();
+    _twoFingerMode = _TwoFingerMode.undecided;
+    _twoFingerTravel = Offset.zero;
+    _twoFingerScrollIntegral = 0;
     if (isSpecialHoldDragActive) {
       // Initialize the last focal point to calculate deltas manually.
       _lastSpecialHoldDragFocalPoint = d.focalPoint;
@@ -470,6 +634,32 @@ class _RawTouchGestureDetectorRegionState
       _lastSpecialHoldDragFocalPoint = d.focalPoint;
       await ffi.cursorModel.updatePan(delta * 2.0, d.focalPoint, handleTouch);
       return;
+    }
+
+    if (_useTwoFingerScroll) {
+      if (_twoFingerMode == _TwoFingerMode.undecided) {
+        _twoFingerTravel += d.focalPointDelta;
+        if ((d.scale - 1.0).abs() > _kPinchDecideThreshold) {
+          _twoFingerMode = _TwoFingerMode.zoom;
+        } else if (_twoFingerTravel.distance > _kScrollDecideDistance) {
+          _twoFingerMode = _TwoFingerMode.scroll;
+        } else {
+          return;
+        }
+      }
+      if (_twoFingerMode == _TwoFingerMode.scroll) {
+        // Same direction as the three-finger scroll: the content follows the fingers.
+        _twoFingerScrollIntegral +=
+            d.focalPointDelta.dy / _kTwoFingerScrollStep;
+        final steps = _twoFingerScrollIntegral.truncate();
+        if (steps != 0) {
+          _twoFingerScrollIntegral -= steps;
+          for (var i = 0; i < steps.abs(); i++) {
+            await inputModel.scroll(steps > 0 ? 1 : -1);
+          }
+        }
+        return;
+      }
     }
 
     if (canvasLocked) return;
@@ -508,6 +698,7 @@ class _RawTouchGestureDetectorRegionState
     } else {
       // mobile
       _scale = 1;
+      _twoFingerMode = _TwoFingerMode.undecided;
       // No idea why we need to set the view style to "" here.
       // bind.sessionSetViewStyle(sessionId: sessionId, value: "");
     }
@@ -554,6 +745,7 @@ class _RawTouchGestureDetectorRegionState
         instance
           ..onLongPressDown = onLongPressDown
           ..onLongPressUp = onLongPressUp
+          ..onLongPressCancel = onLongPressCancel
           ..onLongPress = onLongPress
           ..onLongPressMoveUpdate = onLongPressMoveUpdate;
       }),
