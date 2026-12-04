@@ -21,6 +21,7 @@ import android.os.IBinder
 import android.util.Log
 import android.view.KeyEvent
 import android.view.WindowManager
+import android.media.AudioManager
 import android.media.MediaCodecInfo
 import android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
 import android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
@@ -247,6 +248,9 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // rustdesk-UU: the volume keys set the media volume, which the remote
+        // sound plays at, rather than the ringer volume.
+        volumeControlStream = AudioManager.STREAM_MUSIC
         if (_rdClipboardManager == null) {
             _rdClipboardManager = RdClipboardManager(getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
             FFI.setClipboardManager(_rdClipboardManager!!)

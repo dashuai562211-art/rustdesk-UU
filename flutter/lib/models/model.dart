@@ -3151,10 +3151,13 @@ class CursorModel with ChangeNotifier {
   bool _lastKeyboardIsVisible = false;
 
   // rustdesk-UU: logical pixels of the canvas covered by local panels (the
-  // toolbar, the PC keyboard). Mouse mode keeps the pointer out from under
-  // them and scrolls the remote image instead, so the covered part shows.
+  // toolbar, the PC keyboard, the side keys). Mouse mode keeps the pointer
+  // out from under them and scrolls the remote image instead, so the
+  // covered part shows.
   double uuObscuredBottom = 0;
   double uuObscuredRight = 0;
+  double uuObscuredTop = 0;
+  double uuObscuredLeft = 0;
 
   bool get lastKeyboardIsVisible => _lastKeyboardIsVisible;
 
@@ -3394,12 +3397,14 @@ class CursorModel with ChangeNotifier {
     dx /= scale;
     dy /= scale;
     var r = getVisibleRect();
-    if (uuObscuredBottom > 0 || uuObscuredRight > 0) {
-      r = Rect.fromLTRB(
-          r.left,
-          r.top,
-          max(r.left, r.right - uuObscuredRight / scale),
-          max(r.top, r.bottom - uuObscuredBottom / scale));
+    if (uuObscuredBottom > 0 ||
+        uuObscuredRight > 0 ||
+        uuObscuredTop > 0 ||
+        uuObscuredLeft > 0) {
+      final left = min(r.right, r.left + uuObscuredLeft / scale);
+      final top = min(r.bottom, r.top + uuObscuredTop / scale);
+      r = Rect.fromLTRB(left, top, max(left, r.right - uuObscuredRight / scale),
+          max(top, r.bottom - uuObscuredBottom / scale));
     }
     var cx = r.center.dx;
     var cy = r.center.dy;

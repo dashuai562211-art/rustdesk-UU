@@ -340,8 +340,8 @@ class _GestureHelpState extends State<GestureHelp> {
                               translate("Move cursor")),
                           GestureInfo(
                               width,
-                              GestureIcons.iconGestureFThreeFingers,
-                              translate("Three-Finger Move"),
+                              GestureIcons.iconGestureFDrag,
+                              translate("Drag the bar at the top"),
                               translate("Canvas Move")),
                           GestureInfo(
                               width,

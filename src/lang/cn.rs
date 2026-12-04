@@ -895,5 +895,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Hide keyboard", "收起键盘"),
         ("PC keyboard", "电脑键盘"),
         ("Tap the keys below to build the combination", "点下面的按键组合快捷键，再点一次取消"),
+        ("Show shortcut panel", "显示快捷键栏"),
+        ("Keys and quick commands in the empty space above the screen (portrait) or to its left (landscape)", "竖屏放在画面上方、横屏放在画面左侧的空白处，包含常用按键和快捷指令"),
+        ("Drag the bar at the top", "拖动顶部横条"),
     ].iter().cloned().collect();
 }

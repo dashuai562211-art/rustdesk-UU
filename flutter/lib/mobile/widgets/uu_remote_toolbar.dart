@@ -6,6 +6,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/mobile/widgets/uu_side_keys.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
@@ -220,6 +221,44 @@ class UuConnectionInfo extends StatelessWidget {
                   );
                 }),
               ),
+      ),
+    );
+  }
+}
+
+/// A short bar at the top of the screen: drag it to move the remote screen,
+/// double tap it to put the view back. Replaces the three-finger drag.
+class UuCanvasDragHandle extends StatelessWidget {
+  final FFI ffi;
+
+  const UuCanvasDragHandle({Key? key, required this.ffi}) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onPanUpdate: (d) {
+        if (ffi.canvasModel.locked) return;
+        ffi.canvasModel.panX(d.delta.dx);
+        ffi.canvasModel.panY(d.delta.dy);
+      },
+      onDoubleTap: () => ffi.canvasModel.reset(),
+      child: SizedBox(
+        width: 120,
+        height: 26,
+        child: Center(
+          child: Container(
+            width: 56,
+            height: 5,
+            decoration: BoxDecoration(
+              color: Colors.white70,
+              borderRadius: BorderRadius.circular(3),
+              boxShadow: const [
+                BoxShadow(color: Colors.black54, blurRadius: 3),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -689,6 +728,16 @@ class _UuOperationPanelState extends State<_UuOperationPanel> {
               },
               subtitle: translate(
                   'The remote screen goes black so people nearby cannot see it'),
+            ),
+            _switchRow(
+              translate('Show shortcut panel'),
+              uuSideKeysPinned.value,
+              (v) async {
+                await setUuSideKeysPinned(v);
+                if (mounted) setState(() {});
+              },
+              subtitle: translate(
+                  'Keys and quick commands in the empty space above the screen (portrait) or to its left (landscape)'),
             ),
             _switchRow(
               translate('Show connection info'),

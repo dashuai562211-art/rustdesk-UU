@@ -55,16 +55,17 @@ class UuKey {
   bool get isTextOnly => name.isEmpty && mod == null;
 }
 
-UuKey _chr(String c) => UuKey(c, 'VK_${c.toUpperCase()}',
-    shiftLabel: c.toUpperCase());
+// Letters are labeled in capitals, like on a real keyboard.
+UuKey _chr(String c) => UuKey(c.toUpperCase(), 'VK_${c.toUpperCase()}');
 
 UuKey _sym(String c, String name, String shifted) =>
     UuKey(c, name, shiftLabel: shifted);
 
-// Each row adds up to 14.5 key widths so the columns line up.
+// Each row adds up to 14.5 key widths so the columns line up. Esc sits at
+// the top left as on compact laptop keyboards; ` moves to the top row.
 final List<List<UuKey>> _kMainRows = [
   [
-    const UuKey('`', '', text: '`', shiftLabel: '~', shiftText: '~'),
+    const UuKey('Esc', 'VK_ESCAPE', repeat: false, func: true),
     for (final e in const [
       ['1', '!'],
       ['2', '@'],
@@ -111,7 +112,7 @@ final List<List<UuKey>> _kMainRows = [
     const UuKey('Win', '', flex: 1.25, mod: UuMod.win, func: true),
     const UuKey('Alt', '', flex: 1.25, mod: UuMod.alt, func: true),
     const UuKey('Space', 'VK_SPACE', flex: 6.5),
-    const UuKey('Esc', 'VK_ESCAPE', repeat: false, func: true),
+    const UuKey('Alt', '', mod: UuMod.alt, func: true),
     const UuKey('Left', 'VK_LEFT', icon: Icons.keyboard_arrow_left, func: true),
     const UuKey('Down', 'VK_DOWN', icon: Icons.keyboard_arrow_down, func: true),
     const UuKey('Right', 'VK_RIGHT',
@@ -120,7 +121,7 @@ final List<List<UuKey>> _kMainRows = [
 ];
 
 final List<UuKey> _kFunctionRow = [
-  const UuKey('Esc', 'VK_ESCAPE', repeat: false, func: true),
+  const UuKey('`', '', text: '`', shiftLabel: '~', shiftText: '~'),
   for (var i = 1; i <= 12; i++)
     UuKey('F$i', 'VK_F$i', repeat: false, func: true),
   const UuKey('PrtSc', 'VK_SNAPSHOT', repeat: false, func: true),
@@ -144,7 +145,6 @@ double uuKeyHeight(BuildContext context) {
 /// a press does and which keys look active.
 class UuKeyboardLayout extends StatelessWidget {
   final bool isMac;
-  final bool shifted;
   final bool showFunctionRow;
   final bool allowRepeat;
 
@@ -157,13 +157,17 @@ class UuKeyboardLayout extends StatelessWidget {
   final bool Function(UuKey key)? isEnabled;
   final ValueChanged<UuKey> onPress;
 
+  /// Called when the finger lifts off a key pressed with [onPress]. Not used
+  /// with [tapOnly].
+  final ValueChanged<UuKey>? onRelease;
+
   const UuKeyboardLayout({
     Key? key,
     required this.isMac,
     required this.keyHeight,
     required this.isActive,
     required this.onPress,
-    this.shifted = false,
+    this.onRelease,
     this.showFunctionRow = true,
     this.allowRepeat = true,
     this.tapOnly = false,
@@ -176,12 +180,13 @@ class UuKeyboardLayout extends StatelessWidget {
   String _label(UuKey k) {
     if (k.mod == UuMod.win) return isMac ? 'Cmd' : 'Win';
     if (k.mod == UuMod.alt) return isMac ? 'Opt' : 'Alt';
-    if (shifted && k.shiftLabel != null) return k.shiftLabel!;
     return k.label;
   }
 
   Widget _cap(UuKey k, {bool inScroller = false}) => _UuKeyCap(
         label: _label(k),
+        // The shifted character, printed small above, like on a keycap.
+        subLabel: k.shiftLabel,
         icon: k.icon,
         func: k.func,
         active: isActive(k),
@@ -192,6 +197,7 @@ class UuKeyboardLayout extends StatelessWidget {
             allowRepeat && !tapOnly && !inScroller && k.repeat && k.mod == null,
         height: keyHeight,
         onPress: () => onPress(k),
+        onRelease: onRelease == null ? null : () => onRelease!(k),
       );
 
   Widget _row(List<UuKey> keys) => Row(
@@ -244,6 +250,7 @@ class UuKeyboardLayout extends StatelessWidget {
 
 class _UuKeyCap extends StatefulWidget {
   final String label;
+  final String? subLabel;
   final IconData? icon;
   final bool func;
   final bool active;
@@ -253,9 +260,12 @@ class _UuKeyCap extends StatefulWidget {
   final bool repeat;
   final double height;
   final VoidCallback onPress;
+  final VoidCallback? onRelease;
 
   const _UuKeyCap({
     required this.label,
+    this.subLabel,
+    this.onRelease,
     required this.icon,
     required this.func,
     required this.active,
@@ -298,7 +308,10 @@ class _UuKeyCapState extends State<_UuKeyCap> {
   void _onUp(PointerEvent _) {
     _repeatTimer?.cancel();
     _repeatTimer = null;
-    if (_down) setState(() => _down = false);
+    if (_down) {
+      setState(() => _down = false);
+      widget.onRelease?.call();
+    }
   }
 
   void _setDown(bool down) {
@@ -331,7 +344,29 @@ class _UuKeyCapState extends State<_UuKeyCap> {
         alignment: Alignment.center,
         child: widget.icon != null
             ? Icon(widget.icon, color: fg, size: 18)
-            : FittedBox(
+            : widget.subLabel != null
+                ? FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(widget.subLabel!,
+                            style: TextStyle(
+                                color: widget.enabled
+                                    ? Colors.white54
+                                    : Colors.white24,
+                                fontSize: 10,
+                                height: 1.1)),
+                        Text(widget.label,
+                            style: TextStyle(
+                                color: fg,
+                                fontSize: 15,
+                                height: 1.1,
+                                fontWeight: FontWeight.w500)),
+                      ],
+                    ),
+                  )
+                : FittedBox(
                 fit: BoxFit.scaleDown,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 2),
@@ -376,9 +411,12 @@ class _UuKeyCapState extends State<_UuKeyCap> {
 
 /// The PC keyboard shown at the bottom of the remote page.
 ///
-/// Ctrl, Alt, Shift and Win stick: tap once for the next key, tap twice
-/// quickly to lock, tap again to release. While they are on they also apply
-/// to mouse clicks, e.g. Ctrl + click.
+/// Ctrl, Alt, Shift and Win work like real keys: hold one and press another
+/// key (two fingers) for a combination; tap one on its own to send just that
+/// key (Shift switches the remote input method, Win opens Start). Holding one
+/// for half a second without another key keeps it on for the next key, for
+/// one-handed combinations; tap it again to let go. While a modifier is on it
+/// also applies to mouse clicks, e.g. Ctrl + click.
 class UuPcKeyboard extends StatefulWidget {
   final InputModel inputModel;
   final bool isMac;
@@ -400,17 +438,38 @@ class UuPcKeyboard extends StatefulWidget {
 }
 
 class _UuPcKeyboardState extends State<UuPcKeyboard> {
-  static const _doubleTap = Duration(milliseconds: 400);
+  static const _latchDelay = Duration(milliseconds: 450);
+  static const Map<UuMod, String> _modKeyNames = {
+    UuMod.ctrl: 'VK_CONTROL',
+    UuMod.alt: 'VK_MENU',
+    UuMod.shift: 'VK_SHIFT',
+    UuMod.win: 'Meta',
+  };
 
   bool? _showFunctionRow;
-  final Set<UuMod> _locked = {};
-  UuMod? _lastMod;
-  DateTime _lastModTap = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// Modifiers with a finger on them right now.
+  final Set<UuMod> _held = {};
+
+  /// Modifiers kept on for the next key by a long press.
+  final Set<UuMod> _latched = {};
+
+  /// Held modifiers another key was pressed with, so lifting them sends
+  /// nothing on its own.
+  final Set<UuMod> _used = {};
+
+  /// Modifiers that were latched when the current press began: this press
+  /// lets them go.
+  final Set<UuMod> _releasing = {};
+  final Map<UuMod, Timer> _latchTimers = {};
 
   InputModel get _im => widget.inputModel;
 
   @override
   void dispose() {
+    for (final t in _latchTimers.values) {
+      t.cancel();
+    }
     _im.ctrl = _im.alt = _im.shift = _im.command = false;
     super.dispose();
   }
@@ -441,30 +500,47 @@ class _UuPcKeyboardState extends State<UuPcKeyboard> {
     }
   }
 
-  void _tapMod(UuMod m) {
+  void _modDown(UuMod m) {
     HapticFeedback.selectionClick();
-    final now = DateTime.now();
     setState(() {
-      if (!_isOn(m)) {
-        _set(m, true);
-        _locked.remove(m);
-      } else if (!_locked.contains(m) &&
-          _lastMod == m &&
-          now.difference(_lastModTap) < _doubleTap) {
-        _locked.add(m);
-      } else {
-        _set(m, false);
-        _locked.remove(m);
-      }
-      _lastMod = m;
-      _lastModTap = now;
+      _held.add(m);
+      _used.remove(m);
+      if (_latched.remove(m)) _releasing.add(m);
+      _set(m, true);
     });
+    _latchTimers[m]?.cancel();
+    _latchTimers[m] = Timer(_latchDelay, () {
+      if (!mounted ||
+          !_held.contains(m) ||
+          _used.contains(m) ||
+          _releasing.contains(m)) {
+        return;
+      }
+      HapticFeedback.mediumImpact();
+      setState(() => _latched.add(m));
+    });
+  }
+
+  void _modUp(UuMod m) {
+    _latchTimers.remove(m)?.cancel();
+    final latchedNow = _latched.contains(m);
+    final alone = !_used.contains(m) && !latchedNow && !_releasing.contains(m);
+    setState(() {
+      _held.remove(m);
+      _releasing.remove(m);
+      if (!latchedNow) _set(m, false);
+    });
+    if (alone) {
+      // A quick tap on its own sends the key itself, with any other
+      // modifier still on (e.g. Ctrl + Shift switches keyboard layouts).
+      _im.inputKey(_modKeyNames[m]!);
+    }
   }
 
   void _press(UuKey k) {
     final mod = k.mod;
     if (mod != null) {
-      _tapMod(mod);
+      _modDown(mod);
       return;
     }
     HapticFeedback.lightImpact();
@@ -477,14 +553,20 @@ class _UuPcKeyboardState extends State<UuPcKeyboard> {
     } else {
       _im.inputKey(k.name);
     }
-    var released = false;
-    for (final m in UuMod.values) {
-      if (_isOn(m) && !_locked.contains(m)) {
-        _set(m, false);
-        released = true;
+    setState(() {
+      _used.addAll(_held);
+      // Latched modifiers last for one key. A held one that got latched
+      // while this key was pressed just stays a held modifier.
+      for (final m in _latched.toList()) {
+        _latched.remove(m);
+        if (!_held.contains(m)) _set(m, false);
       }
-    }
-    if (released) setState(() {});
+    });
+  }
+
+  void _release(UuKey k) {
+    final mod = k.mod;
+    if (mod != null) _modUp(mod);
   }
 
   Widget _barButton(String label, IconData icon, VoidCallback onTap,
@@ -558,10 +640,10 @@ class _UuPcKeyboardState extends State<UuPcKeyboard> {
                 isMac: widget.isMac,
                 keyHeight: uuKeyHeight(context),
                 showFunctionRow: showFn,
-                shifted: _im.shift,
                 isActive: (k) => k.mod != null && _isOn(k.mod!),
-                isLocked: (k) => k.mod != null && _locked.contains(k.mod),
+                isLocked: (k) => k.mod != null && _latched.contains(k.mod),
                 onPress: _press,
+                onRelease: _release,
               ),
             ],
           ),

@@ -14,6 +14,14 @@ import 'package:flutter_hbb/models/input_model.dart';
 
 import './gestures.dart';
 
+// rustdesk-UU: on a phone or tablet the volume keys set the local volume (the
+// remote sound you hear) instead of being sent to the remote side.
+bool _isLocalVolumeKey(KeyEvent event) =>
+    isMobile &&
+    (event.logicalKey == LogicalKeyboardKey.audioVolumeUp ||
+        event.logicalKey == LogicalKeyboardKey.audioVolumeDown ||
+        event.logicalKey == LogicalKeyboardKey.audioVolumeMute);
+
 class RawKeyFocusScope extends StatelessWidget {
   final FocusNode? focusNode;
   final ValueChanged<bool>? onFocusChange;
@@ -46,8 +54,9 @@ class RawKeyFocusScope extends StatelessWidget {
                 : null,
             onKeyEvent: useRawKeyEvents
                 ? null
-                : (FocusNode node, KeyEvent event) =>
-                    inputModel.handleKeyEvent(event),
+                : (FocusNode node, KeyEvent event) => _isLocalVolumeKey(event)
+                    ? KeyEventResult.ignored
+                    : inputModel.handleKeyEvent(event),
             child: child));
   }
 }
@@ -718,13 +727,10 @@ class _RawTouchGestureDetectorRegionState
 
   get onHoldDragCancel => null;
   get onThreeFingerVerticalDragUpdate => (DragUpdateDetails d) {
-        // Mobile mouse mode: three fingers move the canvas, two fingers scroll.
-        if (_isMobileMouseMode) {
-          if (canvasLocked) return;
-          ffi.canvasModel.panX(d.delta.dx);
-          ffi.canvasModel.panY(d.delta.dy);
-          return;
-        }
+        // Mobile mouse mode: two fingers scroll, and the canvas moves with
+        // the drag bar at the top of the screen (rustdesk-UU), not three
+        // fingers.
+        if (_isMobileMouseMode) return;
         if (ffi.ffiModel.isPeerAndroid) return;
         _mouseScrollIntegral += d.delta.dy / 4;
         if (_mouseScrollIntegral > 1) {
