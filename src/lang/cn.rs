@@ -886,5 +886,14 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("More actions", "更多操作"),
         ("Privacy mode is not supported by the remote device", "对方设备不支持隐私屏"),
         ("Please switch to Display 1 first", "请先切换到显示器 1"),
+        ("Direct", "直连"),
+        ("Relay", "中继"),
+        ("Unencrypted", "未加密"),
+        ("Show connection info", "显示连接信息"),
+        ("Connection type and network status in the top left corner", "在左上角用小字显示连接方式和网络状况"),
+        ("Input method", "输入法"),
+        ("Hide keyboard", "收起键盘"),
+        ("PC keyboard", "电脑键盘"),
+        ("Tap the keys below to build the combination", "点下面的按键组合快捷键，再点一次取消"),
     ].iter().cloned().collect();
 }

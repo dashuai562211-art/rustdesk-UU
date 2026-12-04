@@ -1526,6 +1526,26 @@ impl<T: InvokeUiSession> Remote<T> {
         }
     }
 
+    // rustdesk-UU: privacy mode left on by the last session comes back only
+    // while "Turn on privacy screen after connecting" is on (Flutter turns it
+    // on itself then). Otherwise the saved state is cleared, so the UI does
+    // not show it as on either. Returns true when the restore is skipped.
+    fn uu_drop_restored_privacy_mode(&mut self) -> bool {
+        if crate::get_local_option("uu-auto-privacy-mode") != "N" {
+            return false;
+        }
+        let saved_on = self
+            .handler
+            .lc
+            .read()
+            .unwrap()
+            .get_toggle_option("privacy-mode");
+        if saved_on {
+            self.update_privacy_mode(String::new(), false);
+        }
+        true
+    }
+
     fn contains_key_frame(vf: &VideoFrame) -> bool {
         use video_frame::Union::*;
         match &vf.union {
@@ -1702,7 +1722,9 @@ impl<T: InvokeUiSession> Remote<T> {
                         self.handler.close_success();
                         self.handler.adapt_size();
                         self.send_toggle_virtual_display_msg(peer).await;
-                        self.send_toggle_privacy_mode_msg(peer).await;
+                        if !self.uu_drop_restored_privacy_mode() {
+                            self.send_toggle_privacy_mode_msg(peer).await;
+                        }
                     }
                     self.video_format = CodecFormat::from(&vf);
 

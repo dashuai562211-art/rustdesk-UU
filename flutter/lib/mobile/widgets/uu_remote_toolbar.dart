@@ -1,6 +1,7 @@
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
@@ -103,6 +104,127 @@ void uuAutoEnablePrivacyMode(FFI ffi, String peerId) {
   uuSetPrivacyMode(ffi, peerId, true, quiet: true);
 }
 
+/// Reports its child's size after every layout. The callback runs during
+/// layout, so it must only record the size, not rebuild anything.
+class UuSizeReporter extends SingleChildRenderObjectWidget {
+  final ValueChanged<Size> onSize;
+
+  const UuSizeReporter({Key? key, required this.onSize, Widget? child})
+      : super(key: key, child: child);
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderUuSizeReporter(onSize);
+
+  @override
+  void updateRenderObject(BuildContext context, RenderObject renderObject) {
+    (renderObject as _RenderUuSizeReporter).onSize = onSize;
+  }
+}
+
+class _RenderUuSizeReporter extends RenderProxyBox {
+  ValueChanged<Size> onSize;
+
+  _RenderUuSizeReporter(this.onSize);
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    onSize(size);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Connection info
+// ---------------------------------------------------------------------------
+
+const String kUuOptionShowConnectionInfo = 'uu-show-conn-info';
+
+/// Whether the connection info shows in the top left corner. On by default.
+final ValueNotifier<bool> uuShowConnectionInfo = ValueNotifier(
+    bind.mainGetLocalOption(key: kUuOptionShowConnectionInfo) != 'N');
+
+Future<void> setUuShowConnectionInfo(bool on) {
+  uuShowConnectionInfo.value = on;
+  return bind.mainSetLocalOption(
+      key: kUuOptionShowConnectionInfo, value: on ? 'Y' : 'N');
+}
+
+/// One line of small grey text: how the session is connected and how the
+/// network is doing, e.g. "Direct · UDP · 23ms · 60fps · 1.2MB/s · H264".
+/// It never takes touches, so it can sit on top of the remote screen.
+class UuConnectionInfo extends StatelessWidget {
+  final FFI ffi;
+  final String peerId;
+
+  const UuConnectionInfo({Key? key, required this.ffi, required this.peerId})
+      : super(key: key);
+
+  static String? _speed(String? s) {
+    if (s == null) return null;
+    final kb = double.tryParse(s.replaceAll('kB/s', ''));
+    if (kb == null) return s;
+    return kb >= 1024
+        ? '${(kb / 1024).toStringAsFixed(1)}MB/s'
+        : '${kb.toStringAsFixed(0)}KB/s';
+  }
+
+  List<String> _connection() {
+    try {
+      final ct = ConnectionTypeState.find(peerId);
+      return [
+        if (ct.direct.value == ConnectionType.strDirect) translate('Direct'),
+        if (ct.direct.value == ConnectionType.strIndirect) translate('Relay'),
+        if (ct.stream_type.value != kInvalidValueStr &&
+            ct.stream_type.value.isNotEmpty)
+          ct.stream_type.value,
+        if (ct.secure.value == ConnectionType.strInsecure)
+          translate('Unencrypted'),
+      ];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: ValueListenableBuilder<bool>(
+        valueListenable: uuShowConnectionInfo,
+        builder: (context, show, _) => !show
+            ? const SizedBox.shrink()
+            : AnimatedBuilder(
+                animation: ffi.qualityMonitorModel,
+                builder: (context, _) => Obx(() {
+                  final m = ffi.ffiModel;
+                  if (m.pi.isSet.isFalse || m.waitForFirstImage.isTrue) {
+                    return const SizedBox.shrink();
+                  }
+                  final q = ffi.qualityMonitorModel.data;
+                  final parts = [
+                    ..._connection(),
+                    if (q.delay != null) '${q.delay}ms',
+                    if (q.fps != null) '${q.fps}fps',
+                    if (_speed(q.speed) != null) _speed(q.speed)!,
+                    if (q.codecFormat != null) q.codecFormat!,
+                  ];
+                  if (parts.isEmpty) return const SizedBox.shrink();
+                  return Text(
+                    parts.join(' · '),
+                    style: const TextStyle(
+                      color: Color(0xCCB0B4BA),
+                      fontSize: 10.5,
+                      height: 1.2,
+                      shadows: [Shadow(color: Colors.black87, blurRadius: 3)],
+                    ),
+                  );
+                }),
+              ),
+      ),
+    );
+  }
+}
+
 /// Switches between touch mode (true) and mouse mode (false), like the
 /// toggle in the gesture help.
 void uuSetTouchMode(FFI ffi, bool touch) {
@@ -190,27 +312,43 @@ class _UuToolbarButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = item.active ? _kActiveColor : Colors.white;
-    return InkWell(
-      onTap: item.onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: SizedBox(
-        // 6 buttons x 60 fit a 360dp-wide phone in portrait.
-        width: vertical ? 72 : 60,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(item.icon, color: color, size: 24),
-              const SizedBox(height: 4),
-              Text(
-                item.label,
-                textAlign: TextAlign.center,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: color, fontSize: 11, height: 1.2),
-              ),
-            ],
+    return Padding(
+      padding: const EdgeInsets.all(2),
+      child: InkWell(
+        onTap: item.onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: SizedBox(
+          // 6 buttons x 60 fit a 360dp-wide phone in portrait.
+          width: vertical ? 68 : 56,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 36,
+                  height: 30,
+                  decoration: BoxDecoration(
+                    color: item.active
+                        ? _kActiveColor.withOpacity(0.2)
+                        : Colors.white.withOpacity(0.06),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Icon(item.icon, color: color, size: 20),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  item.label,
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      color: item.active ? _kActiveColor : Colors.white70,
+                      fontSize: 11,
+                      height: 1.2),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -226,11 +364,13 @@ class UuOperationActions {
   final FFI ffi;
   final String peerId;
   final VoidCallback onExit;
-  final VoidCallback onRotate;
   final VoidCallback onGestureHelp;
   final VoidCallback onMoreActions;
   final VoidCallback? onDisplaySettings;
   final VoidCallback? onChat;
+
+  /// Shows every open window (Win+Tab), for Windows peers.
+  final VoidCallback? onAllWindows;
 
   /// Whether to offer the touch/mouse mode and virtual mouse controls.
   final bool showModeControls;
@@ -242,12 +382,12 @@ class UuOperationActions {
     required this.ffi,
     required this.peerId,
     required this.onExit,
-    required this.onRotate,
     required this.onGestureHelp,
     required this.onMoreActions,
     required this.onModeChanged,
     this.onDisplaySettings,
     this.onChat,
+    this.onAllWindows,
     this.showModeControls = true,
   });
 }
@@ -272,11 +412,14 @@ Future<void> showUuOperationPanel(
             padding: const EdgeInsets.all(8),
             child: SizedBox(
               width: min(400.0, size.width * 0.55),
-              child: Material(
-                color: _kPanelColor,
-                borderRadius: BorderRadius.circular(16),
-                clipBehavior: Clip.antiAlias,
-                child: _UuOperationPanel(actions),
+              // Swipe right to close, the way it slid in.
+              child: _UuSwipeToClose(
+                child: Material(
+                  color: _kPanelColor,
+                  borderRadius: BorderRadius.circular(16),
+                  clipBehavior: Clip.antiAlias,
+                  child: _UuOperationPanel(actions, landscape: true),
+                ),
               ),
             ),
           ),
@@ -289,6 +432,8 @@ Future<void> showUuOperationPanel(
       ),
     );
   }
+  // The bottom sheet follows a downward drag on its header; the panel body
+  // also closes when pulled down past its top (see _UuOperationPanel).
   return showModalBottomSheet(
     context: context,
     backgroundColor: _kPanelColor,
@@ -298,16 +443,68 @@ Future<void> showUuOperationPanel(
     builder: (context) => SafeArea(
       child: ConstrainedBox(
         constraints: BoxConstraints(maxHeight: size.height * 0.8),
-        child: _UuOperationPanel(actions),
+        child: _UuOperationPanel(actions, landscape: false),
       ),
     ),
   );
 }
 
+/// Lets the landscape panel follow a rightward drag and close past a
+/// threshold or on a fling; otherwise it springs back.
+class _UuSwipeToClose extends StatefulWidget {
+  final Widget child;
+
+  const _UuSwipeToClose({required this.child});
+
+  @override
+  State<_UuSwipeToClose> createState() => _UuSwipeToCloseState();
+}
+
+class _UuSwipeToCloseState extends State<_UuSwipeToClose>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _back = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 180))
+    ..addListener(() => setState(() => _dx = _backFrom * (1 - _back.value)));
+  double _dx = 0;
+  double _backFrom = 0;
+  bool _closed = false;
+
+  @override
+  void dispose() {
+    _back.dispose();
+    super.dispose();
+  }
+
+  void _onEnd(DragEndDetails d, double width) {
+    if (_closed) return;
+    if (_dx > width * 0.3 || (d.primaryVelocity ?? 0) > 700) {
+      _closed = true;
+      Navigator.of(context).pop();
+      return;
+    }
+    _backFrom = _dx;
+    _back.forward(from: 0);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, c) => GestureDetector(
+        onHorizontalDragStart: (_) => _back.stop(),
+        onHorizontalDragUpdate: (d) =>
+            setState(() => _dx = max(0, _dx + d.delta.dx)),
+        onHorizontalDragEnd: (d) => _onEnd(d, c.maxWidth),
+        child: Transform.translate(offset: Offset(_dx, 0), child: widget.child),
+      ),
+    );
+  }
+}
+
 class _UuOperationPanel extends StatefulWidget {
   final UuOperationActions actions;
+  final bool landscape;
 
-  const _UuOperationPanel(this.actions);
+  const _UuOperationPanel(this.actions, {required this.landscape});
 
   @override
   State<_UuOperationPanel> createState() => _UuOperationPanelState();
@@ -316,6 +513,65 @@ class _UuOperationPanel extends StatefulWidget {
 class _UuOperationPanelState extends State<_UuOperationPanel> {
   UuOperationActions get a => widget.actions;
   FFI get ffi => a.ffi;
+  bool _closing = false;
+
+  /// Portrait: pulling the content down past its top closes the panel.
+  bool _onOverscroll(OverscrollNotification n) {
+    if (!widget.landscape &&
+        !_closing &&
+        n.dragDetails != null &&
+        n.overscroll < -6) {
+      _closing = true;
+      Navigator.of(context).pop();
+    }
+    return false;
+  }
+
+  Widget _header() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 8, 0),
+      child: Column(
+        children: [
+          if (!widget.landscape)
+            Container(
+              width: 36,
+              height: 4,
+              margin: const EdgeInsets.only(bottom: 6),
+              decoration: BoxDecoration(
+                color: Colors.white24,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          Row(
+            children: [
+              if (widget.landscape)
+                Container(
+                  width: 4,
+                  height: 28,
+                  margin: const EdgeInsets.only(right: 10),
+                  decoration: BoxDecoration(
+                    color: Colors.white24,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              Text(translate('Controls'),
+                  style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w600)),
+              const Spacer(),
+              IconButton(
+                icon: Icon(
+                    widget.landscape ? Icons.chevron_right : Icons.expand_more,
+                    color: _kSubtleText),
+                onPressed: () => Navigator.of(context).pop(),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 
   /// Closes the panel, then runs [action].
   VoidCallback _closeThen(VoidCallback action) => () {
@@ -333,8 +589,26 @@ class _UuOperationPanelState extends State<_UuOperationPanel> {
         sessionId: ffi.sessionId, arg: 'disable-audio');
     final showMode = a.showModeControls && !m.isPeerAndroid;
 
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _header(),
+        Flexible(
+          child: NotificationListener<OverscrollNotification>(
+            onNotification: _onOverscroll,
+            child: _body(m, privacyState, privacyAvailable, audioAllowed,
+                muted, showMode),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _body(FfiModel m, RxString privacyState, bool privacyAvailable,
+      bool audioAllowed, bool muted, bool showMode) {
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -344,9 +618,11 @@ class _UuOperationPanelState extends State<_UuOperationPanel> {
               _tile(Icons.logout, translate('Exit remote control'),
                   onTap: _closeThen(a.onExit)),
               const SizedBox(width: 10),
-              _tile(Icons.screen_rotation, translate('Rotate screen'),
-                  onTap: _closeThen(a.onRotate)),
-              const SizedBox(width: 10),
+              if (a.onAllWindows != null) ...[
+                _tile(Icons.grid_view, translate('All windows'),
+                    onTap: _closeThen(a.onAllWindows!)),
+                const SizedBox(width: 10),
+              ],
               Expanded(
                 child: Obx(() => _tileBody(
                       Icons.visibility_off_outlined,
@@ -372,7 +648,7 @@ class _UuOperationPanelState extends State<_UuOperationPanel> {
             ],
           ),
           const SizedBox(height: 20),
-          _sectionTitle(translate('Controls')),
+          _sectionTitle(translate('Settings')),
           if (showMode) ...[
             _card([
               Padding(
@@ -413,6 +689,16 @@ class _UuOperationPanelState extends State<_UuOperationPanel> {
               },
               subtitle: translate(
                   'The remote screen goes black so people nearby cannot see it'),
+            ),
+            _switchRow(
+              translate('Show connection info'),
+              uuShowConnectionInfo.value,
+              (v) async {
+                await setUuShowConnectionInfo(v);
+                if (mounted) setState(() {});
+              },
+              subtitle: translate(
+                  'Connection type and network status in the top left corner'),
             ),
           ]),
           const SizedBox(height: 20),

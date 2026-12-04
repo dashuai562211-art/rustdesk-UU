@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/mobile/widgets/uu_cloud.dart';
+import 'package:flutter_hbb/mobile/widgets/uu_virtual_keyboard.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
@@ -262,10 +263,14 @@ Future<void> editCustomShortcut(BuildContext context,
   final list = CustomShortcutStore.shortcuts.value;
   final initial =
       index != null && index >= 0 && index < list.length ? list[index] : null;
-  final result = await showDialog<CustomShortcut>(
+  final result = await showModalBottomSheet<CustomShortcut>(
     context: context,
+    backgroundColor: _kPanelColor,
+    isScrollControlled: true,
+    shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
     builder: (context) =>
-        _ShortcutEditorDialog(initial: initial, isMac: isMac),
+        _ShortcutEditorSheet(initial: initial, isMac: isMac),
   );
   if (result == null) return;
   if (initial != null) {
@@ -293,6 +298,7 @@ class _CustomShortcutsSheet extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              const _SheetHandle(),
               Row(
                 children: [
                   const Icon(Icons.bolt, color: Colors.white),
@@ -461,22 +467,37 @@ class _ShortcutTile extends StatelessWidget {
   }
 }
 
-class _ShortcutEditorDialog extends StatefulWidget {
+class _SheetHandle extends StatelessWidget {
+  const _SheetHandle();
+
+  @override
+  Widget build(BuildContext context) => Center(
+        child: Container(
+          width: 36,
+          height: 4,
+          margin: const EdgeInsets.only(bottom: 8),
+          decoration: BoxDecoration(
+            color: Colors.white24,
+            borderRadius: BorderRadius.circular(2),
+          ),
+        ),
+      );
+}
+
+/// Quick command editor: a whole PC keyboard to tap the combination on.
+class _ShortcutEditorSheet extends StatefulWidget {
   final CustomShortcut? initial;
   final bool isMac;
 
-  const _ShortcutEditorDialog({this.initial, required this.isMac});
+  const _ShortcutEditorSheet({this.initial, required this.isMac});
 
   @override
-  State<_ShortcutEditorDialog> createState() => _ShortcutEditorDialogState();
+  State<_ShortcutEditorSheet> createState() => _ShortcutEditorSheetState();
 }
 
-class _ShortcutEditorDialogState extends State<_ShortcutEditorDialog> {
+class _ShortcutEditorSheetState extends State<_ShortcutEditorSheet> {
   late final TextEditingController _name;
-  late bool _ctrl;
-  late bool _alt;
-  late bool _shift;
-  late bool _win;
+  final Set<UuMod> _mods = {};
   late String _key;
 
   @override
@@ -484,10 +505,12 @@ class _ShortcutEditorDialogState extends State<_ShortcutEditorDialog> {
     super.initState();
     final s = widget.initial;
     _name = TextEditingController(text: s?.name ?? '');
-    _ctrl = s?.ctrl ?? false;
-    _alt = s?.alt ?? false;
-    _shift = s?.shift ?? false;
-    _win = s?.win ?? false;
+    if (s != null) {
+      if (s.ctrl) _mods.add(UuMod.ctrl);
+      if (s.alt) _mods.add(UuMod.alt);
+      if (s.shift) _mods.add(UuMod.shift);
+      if (s.win) _mods.add(UuMod.win);
+    }
     _key = s?.key ?? '';
   }
 
@@ -501,95 +524,173 @@ class _ShortcutEditorDialogState extends State<_ShortcutEditorDialog> {
     final standalone = _isStandaloneKey(_key);
     return CustomShortcut(
       name: _name.text.trim(),
-      ctrl: !standalone && _ctrl,
-      alt: !standalone && _alt,
-      shift: !standalone && _shift,
-      win: !standalone && _win,
+      ctrl: !standalone && _mods.contains(UuMod.ctrl),
+      alt: !standalone && _mods.contains(UuMod.alt),
+      shift: !standalone && _mods.contains(UuMod.shift),
+      win: !standalone && _mods.contains(UuMod.win),
       key: _key,
     );
   }
 
-  Widget _modifierChip(String label, bool selected, ValueChanged<bool> onChanged,
-      {required bool enabled}) {
-    return FilterChip(
-      label: Text(label),
-      selected: selected && enabled,
-      onSelected: enabled ? (v) => setState(() => onChanged(v)) : null,
+  void _toggleMod(UuMod m) => setState(() {
+        // Ctrl+Alt+Del and Lock screen are sent on their own.
+        if (_isStandaloneKey(_key)) _key = '';
+        if (!_mods.remove(m)) _mods.add(m);
+      });
+
+  void _pickKey(String key) => setState(() => _key = _key == key ? '' : key);
+
+  void _pickStandalone(String key) => setState(() {
+        _mods.clear();
+        _key = _key == key ? '' : key;
+      });
+
+  Widget _chip(String label, bool selected, VoidCallback onTap) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: Material(
+        color: selected ? const Color(0xFF2F7BF6) : _kTileColor,
+        borderRadius: BorderRadius.circular(16),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            child: Text(label,
+                style: const TextStyle(color: Colors.white, fontSize: 13)),
+          ),
+        ),
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
     final current = _current;
-    final modifiersEnabled = !_isStandaloneKey(_key);
     final isMac = widget.isMac;
-    return AlertDialog(
-      title: Text(translate(widget.initial == null
-          ? 'Add quick command'
-          : 'Edit quick command')),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TextField(
-              controller: _name,
-              decoration: InputDecoration(
-                labelText: translate('Name (optional)'),
-                hintText: current.comboLabel(isMac: isMac),
-              ),
-              onChanged: (_) => setState(() {}),
-            ),
-            const SizedBox(height: 16),
-            Text(translate('Modifier keys')),
-            const SizedBox(height: 4),
-            Wrap(
-              spacing: 8,
+    final mq = MediaQuery.of(context);
+    return Padding(
+      padding: EdgeInsets.only(bottom: mq.viewInsets.bottom),
+      child: SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: mq.size.height * 0.92),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _modifierChip('Ctrl', _ctrl, (v) => _ctrl = v,
-                    enabled: modifiersEnabled),
-                _modifierChip(isMac ? 'Option' : 'Alt', _alt, (v) => _alt = v,
-                    enabled: modifiersEnabled),
-                _modifierChip('Shift', _shift, (v) => _shift = v,
-                    enabled: modifiersEnabled),
-                _modifierChip(isMac ? 'Cmd' : 'Win', _win, (v) => _win = v,
-                    enabled: modifiersEnabled),
+                const _SheetHandle(),
+                Row(
+                  children: [
+                    const SizedBox(width: 8),
+                    Text(
+                      translate(widget.initial == null
+                          ? 'Add quick command'
+                          : 'Edit quick command'),
+                      style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600),
+                    ),
+                    const Spacer(),
+                    TextButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: Text(translate('Cancel'),
+                          style: const TextStyle(color: Colors.white70)),
+                    ),
+                    const SizedBox(width: 4),
+                    FilledButton(
+                      onPressed: current.isValid
+                          ? () => Navigator.of(context).pop(current)
+                          : null,
+                      child: Text(translate('Save')),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  margin: const EdgeInsets.symmetric(horizontal: 8),
+                  decoration: BoxDecoration(
+                    color: _kTileColor,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Column(
+                    children: [
+                      Text(
+                        current.isValid ? current.comboLabel(isMac: isMac) : '-',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 20,
+                            fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 2),
+                      uuKeyComboHint(translate(
+                          'Tap the keys below to build the combination')),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: TextField(
+                    controller: _name,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      filled: true,
+                      fillColor: _kTileColor,
+                      border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: BorderSide.none),
+                      labelText: translate('Name (optional)'),
+                      labelStyle: const TextStyle(color: Colors.white54),
+                      hintText: current.isValid
+                          ? current.comboLabel(isMac: isMac)
+                          : null,
+                      hintStyle: const TextStyle(color: Colors.white30),
+                    ),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Row(
+                    children: [
+                      _chip(shortcutKeyLabel(_kKeyCtrlAltDel),
+                          _key == _kKeyCtrlAltDel,
+                          () => _pickStandalone(_kKeyCtrlAltDel)),
+                      _chip(shortcutKeyLabel(_kKeyLockScreen),
+                          _key == _kKeyLockScreen,
+                          () => _pickStandalone(_kKeyLockScreen)),
+                      _chip(translate('Clear'), false, () {
+                        setState(() {
+                          _mods.clear();
+                          _key = '';
+                        });
+                      }),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+                UuKeyComboPicker(
+                  mods: _isStandaloneKey(_key) ? const {} : _mods,
+                  mainKey: _key,
+                  isMac: isMac,
+                  onToggleMod: _toggleMod,
+                  onKey: _pickKey,
+                ),
               ],
             ),
-            const SizedBox(height: 12),
-            Text(translate('Main key')),
-            DropdownButton<String>(
-              isExpanded: true,
-              value: _key,
-              menuMaxHeight: 360,
-              items: [
-                DropdownMenuItem(
-                    value: '',
-                    child: Text(translate('None (modifiers only)'))),
-                for (final e in kShortcutKeys)
-                  DropdownMenuItem(value: e.value, child: Text(translate(e.key))),
-              ],
-              onChanged: (v) => setState(() => _key = v ?? ''),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              current.isValid ? current.comboLabel(isMac: isMac) : '-',
-              style: const TextStyle(fontWeight: FontWeight.bold),
-            ),
-          ],
+          ),
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: Text(translate('Cancel')),
-        ),
-        TextButton(
-          onPressed:
-              current.isValid ? () => Navigator.of(context).pop(current) : null,
-          child: Text(translate('Save')),
-        ),
-      ],
     );
   }
 }

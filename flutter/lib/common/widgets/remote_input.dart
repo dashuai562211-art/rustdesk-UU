@@ -131,8 +131,10 @@ class _RawTouchGestureDetectorRegionState
   // fingers drifting apart a little while scrolling keep scrolling.
   static const double _kPinchDecideThreshold = 0.15;
   static const double _kScrollDecideDistance = 10.0;
-  // Finger travel in logical pixels per mouse wheel notch.
-  static const double _kTwoFingerScrollStep = 20.0;
+  // Finger travel in logical pixels per mouse wheel notch at slow speed.
+  static const double _kTwoFingerScrollStep = 10.0;
+  // Faster swipes scroll further per pixel, like a touchpad, up to this factor.
+  static const double _kTwoFingerScrollMaxBoost = 4.0;
   _TwoFingerMode _twoFingerMode = _TwoFingerMode.undecided;
   Offset _twoFingerTravel = Offset.zero;
   double _twoFingerScrollIntegral = 0;
@@ -651,14 +653,15 @@ class _RawTouchGestureDetectorRegionState
       }
       if (_twoFingerMode == _TwoFingerMode.scroll) {
         // Same direction as the three-finger scroll: the content follows the fingers.
-        _twoFingerScrollIntegral +=
-            d.focalPointDelta.dy / _kTwoFingerScrollStep;
+        final dy = d.focalPointDelta.dy;
+        final boost =
+            (1 + (dy.abs() - 4) / 8).clamp(1.0, _kTwoFingerScrollMaxBoost);
+        _twoFingerScrollIntegral += dy * boost / _kTwoFingerScrollStep;
         final steps = _twoFingerScrollIntegral.truncate();
         if (steps != 0) {
           _twoFingerScrollIntegral -= steps;
-          for (var i = 0; i < steps.abs(); i++) {
-            await inputModel.scroll(steps > 0 ? 1 : -1);
-          }
+          // One wheel event carries all the notches.
+          await inputModel.scroll(steps);
         }
         return;
       }

@@ -10,6 +10,7 @@ import 'package:flutter_hbb/mobile/widgets/floating_mouse_widgets.dart';
 import 'package:flutter_hbb/mobile/widgets/custom_shortcuts.dart';
 import 'package:flutter_hbb/mobile/widgets/uu_cloud.dart';
 import 'package:flutter_hbb/mobile/widgets/uu_remote_toolbar.dart';
+import 'package:flutter_hbb/mobile/widgets/uu_virtual_keyboard.dart';
 import 'package:flutter_hbb/mobile/widgets/gesture_help.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_keyboard_visibility/flutter_keyboard_visibility.dart';
@@ -106,6 +107,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   final FocusNode _mobileFocusNode = FocusNode();
   final FocusNode _physicalFocusNode = FocusNode();
   var _showEdit = false; // use soft keyboard
+
+  // rustdesk-UU: the on-screen PC keyboard, and how far the toolbar and the
+  // keyboard reach into the canvas (see CursorModel.uuObscuredBottom).
+  bool _showPcKeyboard = false;
+  bool _uuLandscape = false;
+  double _uuToolbarExtent = 0;
+  double _uuKeyboardExtent = 0;
 
   Worker? _waylandKeyboardGateWorker;
   bool _waylandKeyboardGateInitialized = false;
@@ -207,6 +215,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     super.dispose();
     gFFI.dialogManager.hideMobileActionsOverlay(store: false);
     gFFI.inputModel.listenToMouse(false);
+    gFFI.cursorModel.uuObscuredBottom = 0;
+    gFFI.cursorModel.uuObscuredRight = 0;
     gFFI.imageModel.disposeImage();
     gFFI.cursorModel.disposeImages();
     await gFFI.invokeMethod("enable_soft_keyboard", true);
@@ -500,9 +510,14 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     final keyboardIsVisible =
         keyboardVisibilityController.isVisible && _showEdit;
     final showActionButton = !_showBar || keyboardIsVisible || _showGestureHelp;
+    _uuLandscape = MediaQuery.of(context).orientation == Orientation.landscape;
 
     return WillPopScope(
       onWillPop: () async {
+        if (_showPcKeyboard) {
+          _closePcKeyboard();
+          return false;
+        }
         clientClose(sessionId, gFFI);
         return false;
       },
@@ -593,29 +608,131 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               ],
             )),
           ),
+            if (!isWebDesktop)
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: SafeArea(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 4, 8, 0),
+                    child: UuConnectionInfo(ffi: gFFI, peerId: widget.id),
+                  ),
+                ),
+              ),
+            ..._buildUuPcKeyboard(),
             ..._buildUuToolbar(keyboardIsVisible),
           ])),
     );
+  }
+
+  /// Records how far the toolbar or the PC keyboard covers the canvas, so
+  /// mouse mode can scroll the covered part into view.
+  void _setUuExtent({double? toolbar, double? keyboard}) {
+    if (toolbar != null) _uuToolbarExtent = toolbar;
+    if (keyboard != null) _uuKeyboardExtent = keyboard;
+    final bar = _uuLandscape ? 0.0 : _uuToolbarExtent;
+    final c = gFFI.cursorModel;
+    c.uuObscuredBottom = _uuKeyboardExtent > bar ? _uuKeyboardExtent : bar;
+    c.uuObscuredRight = _uuLandscape ? _uuToolbarExtent : 0;
+  }
+
+  /// The on-screen PC keyboard, along the bottom above the canvas.
+  List<Widget> _buildUuPcKeyboard() {
+    if (isWebDesktop || !_showPcKeyboard) {
+      _setUuExtent(keyboard: 0);
+      return [];
+    }
+    final isMac = gFFI.ffiModel.pi.platform == kPeerPlatformMacOS;
+    return [
+      Positioned(
+        left: 0,
+        right: 0,
+        bottom: 0,
+        child: UuSizeReporter(
+          onSize: (s) => _setUuExtent(keyboard: s.height),
+          child: UuPcKeyboard(
+            inputModel: inputModel,
+            isMac: isMac,
+            onClose: _closePcKeyboard,
+            onSwitchToSystem: _switchToSystemKeyboard,
+            onQuickCommands: gFFI.ffiModel.isPeerAndroid
+                ? null
+                : () => showCustomShortcutsSheet(context, inputModel,
+                    isMac: isMac),
+          ),
+        ),
+      ),
+    ];
+  }
+
+  /// The toolbar's keyboard button: opens whichever keyboard was used last.
+  void _onKeyboardButton() {
+    if (bind.mainGetLocalOption(key: kUuOptionKeyboardMode) == 'system') {
+      openKeyboard();
+    } else {
+      _openPcKeyboard();
+    }
+  }
+
+  void _openPcKeyboard() {
+    bind.mainSetLocalOption(key: kUuOptionKeyboardMode, value: 'pc');
+    if (_showPcKeyboard) return;
+    if (_showEdit) {
+      _showEdit = false;
+      gFFI.invokeMethod("enable_soft_keyboard", false);
+      _mobileFocusNode.unfocus();
+      _physicalFocusNode.requestFocus();
+    }
+    gFFI.canvasModel.saveMobileOffsetBeforeSoftKeyboard();
+    setState(() => _showPcKeyboard = true);
+  }
+
+  void _closePcKeyboard() {
+    if (!_showPcKeyboard) return;
+    setState(() => _showPcKeyboard = false);
+    gFFI.canvasModel.restoreMobileOffsetAfterSoftKeyboard();
+  }
+
+  /// For typing text, e.g. Chinese with the phone's input method.
+  void _switchToSystemKeyboard() {
+    bind.mainSetLocalOption(key: kUuOptionKeyboardMode, value: 'system');
+    _closePcKeyboard();
+    openKeyboard();
   }
 
   /// The labeled toolbar: a rail on the right in landscape, a bar at the
   /// bottom in portrait. It sits above the canvas, so touches on it never
   /// reach the remote side.
   List<Widget> _buildUuToolbar(bool keyboardIsVisible) {
-    if (isWebDesktop || !_showBar || _showGestureHelp || keyboardIsVisible) {
+    if (isWebDesktop ||
+        !_showBar ||
+        _showGestureHelp ||
+        keyboardIsVisible ||
+        _showPcKeyboard) {
+      _setUuExtent(toolbar: 0);
       return [];
     }
     final landscape =
         MediaQuery.of(context).orientation == Orientation.landscape;
-    final toolbar = Obx(() {
-      final ffiModel = gFFI.ffiModel;
-      if (ffiModel.pi.isSet.isFalse ||
-          ffiModel.waitForFirstImage.isTrue ||
-          ffiModel.pi.displays.isEmpty) {
-        return const SizedBox.shrink();
-      }
-      return UuToolbar(vertical: landscape, items: _uuToolbarItems(landscape));
-    });
+    // The canvas already leaves out the right safe area in landscape.
+    final rightPadding = MediaQuery.of(context).padding.right;
+    final toolbar = UuSizeReporter(
+      onSize: (s) => _setUuExtent(
+          toolbar: landscape
+              ? (s.width - rightPadding).clamp(0.0, double.infinity)
+              : s.height),
+      child: Obx(() {
+        final ffiModel = gFFI.ffiModel;
+        if (ffiModel.pi.isSet.isFalse ||
+            ffiModel.waitForFirstImage.isTrue ||
+            ffiModel.pi.displays.isEmpty) {
+          return const SizedBox.shrink();
+        }
+        return UuToolbar(
+            vertical: landscape, items: _uuToolbarItems(landscape));
+      }),
+    );
     return [
       landscape
           ? Positioned(right: 0, top: 0, bottom: 0, child: toolbar)
@@ -632,8 +749,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     return [
       UuToolbarItem(Icons.tune, translate('Controls'), _openOperationPanel),
       if (canType)
-        UuToolbarItem(
-            Icons.keyboard_outlined, translate('Keyboard'), openKeyboard),
+        UuToolbarItem(Icons.keyboard_outlined, translate('Keyboard'),
+            _onKeyboardButton),
       if (canType && ffiModel.isPeerAndroid)
         UuToolbarItem(Icons.smartphone, translate('Navigation keys'),
             () => gFFI.dialogManager.toggleMobileActionsOverlay(ffi: gFFI)),
@@ -649,12 +766,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             translate('Show desktop'),
             () => sendCustomShortcut(inputModel,
                 const CustomShortcut(name: '', win: true, key: 'VK_D'))),
-      if (canType && isWinPeer)
-        UuToolbarItem(
-            Icons.grid_view,
-            translate('All windows'),
-            () => sendCustomShortcut(inputModel,
-                const CustomShortcut(name: '', win: true, key: 'VK_TAB'))),
+      UuToolbarItem(
+          Icons.screen_rotation, translate('Rotate screen'), _rotateScreen),
       UuToolbarItem(landscape ? Icons.chevron_right : Icons.expand_more,
           translate('Hide toolbar'), () => setState(() => _showBar = false)),
     ];
@@ -663,13 +776,17 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   void _openOperationPanel() {
     setState(() => _showEdit = false);
     final ffiModel = gFFI.ffiModel;
+    final canType = !ffiModel.viewOnly && ffiModel.keyboard;
     showUuOperationPanel(
       context,
       UuOperationActions(
         ffi: gFFI,
         peerId: widget.id,
         onExit: () => clientClose(sessionId, gFFI),
-        onRotate: _rotateScreen,
+        onAllWindows: canType && ffiModel.pi.platform == kPeerPlatformWindows
+            ? () => sendCustomShortcut(inputModel,
+                const CustomShortcut(name: '', win: true, key: 'VK_TAB'))
+            : null,
         onGestureHelp: () => setState(() => _showGestureHelp = true),
         onMoreActions: () => showActions(widget.id),
         onDisplaySettings: bind.mainGetBuildinOption(
@@ -872,7 +989,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               return KeyHelpTools(
                   keyboardIsVisible: keyboardVisibilityController.isVisible &&
                       (_showEdit || chatKeyboardRequested),
-                  showGestureHelp: _showGestureHelp);
+                  showGestureHelp: _showGestureHelp,
+                  hidden: _showPcKeyboard,
+                  onPcKeyboard: _showEdit ? _openPcKeyboard : null);
             }),
             SizedBox(
               width: 0,
@@ -1138,11 +1257,20 @@ class KeyHelpTools extends StatefulWidget {
   final bool keyboardIsVisible;
   final bool showGestureHelp;
 
+  /// rustdesk-UU: hidden while the PC keyboard, which has these keys, is open.
+  final bool hidden;
+
+  /// rustdesk-UU: switches from the phone's keyboard to the PC keyboard.
+  final VoidCallback? onPcKeyboard;
+
   /// need to show by external request, etc [keyboardIsVisible] or [changeTouchMode]
   bool get requestShow => keyboardIsVisible || showGestureHelp;
 
   KeyHelpTools(
-      {required this.keyboardIsVisible, required this.showGestureHelp});
+      {required this.keyboardIsVisible,
+      required this.showGestureHelp,
+      this.hidden = false,
+      this.onPcKeyboard});
 
   @override
   State<KeyHelpTools> createState() => _KeyHelpToolsState();
@@ -1178,22 +1306,24 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
 
   Widget wrap(String text, void Function() onPressed,
       {bool? active, IconData? icon}) {
+    // rustdesk-UU: larger keys with a visible background, easier to hit.
     return TextButton(
         style: TextButton.styleFrom(
-          minimumSize: Size(0, 0),
-          padding: EdgeInsets.symmetric(vertical: 10, horizontal: 9.75),
+          minimumSize: Size(0, 34),
+          padding: EdgeInsets.symmetric(vertical: 8, horizontal: 11),
           //adds padding inside the button
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           //limits the touch area to the button area
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(5.0),
+            borderRadius: BorderRadius.circular(8.0),
           ),
-          backgroundColor: active == true ? MyTheme.accent80 : null,
+          backgroundColor:
+              active == true ? MyTheme.accent80 : const Color(0xFF353A42),
         ),
         child: icon != null
-            ? Icon(icon, size: 14, color: Colors.white)
+            ? Icon(icon, size: 16, color: Colors.white)
             : Text(translate(text),
-                style: TextStyle(color: Colors.white, fontSize: 11)),
+                style: TextStyle(color: Colors.white, fontSize: 13)),
         onPressed: onPressed);
   }
 
@@ -1219,7 +1349,8 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
         (inputModel.alt && !keyboard.isAltPressed) ||
         (inputModel.shift && !keyboard.isShiftPressed) ||
         (inputModel.command && !keyboard.isMetaPressed);
-    if (!_pin && !hasTouchModifier && !widget.requestShow) {
+    if (widget.hidden ||
+        (!_pin && !hasTouchModifier && !widget.requestShow)) {
       gFFI.cursorModel
           .keyHelpToolsVisibilityChanged(null, widget.keyboardIsVisible);
       return Offstage();
@@ -1245,6 +1376,8 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
       }, active: inputModel.command),
     ];
     final keys = <Widget>[
+      if (widget.keyboardIsVisible && widget.onPcKeyboard != null)
+        wrap('PC keyboard', widget.onPcKeyboard!),
       wrap(
           ' Fn ',
           () => setState(
