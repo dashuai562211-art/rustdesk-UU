@@ -226,41 +226,64 @@ class UuConnectionInfo extends StatelessWidget {
   }
 }
 
-/// A short bar at the top of the screen: drag it to move the remote screen,
-/// double tap it to put the view back. Replaces the three-finger drag.
+/// The remote image's drag handle. Double tap it to reset the view.
 class UuCanvasDragHandle extends StatelessWidget {
-  final FFI ffi;
+  final Rect imageBounds;
+  final EdgeInsets covered;
+  final ValueChanged<Offset> onDrag;
+  final VoidCallback onReset;
 
-  const UuCanvasDragHandle({Key? key, required this.ffi}) : super(key: key);
+  const UuCanvasDragHandle({
+    super.key,
+    required this.imageBounds,
+    required this.covered,
+    required this.onDrag,
+    required this.onReset,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onPanUpdate: (d) {
-        if (ffi.canvasModel.locked) return;
-        ffi.canvasModel.panX(d.delta.dx);
-        ffi.canvasModel.panY(d.delta.dy);
-      },
-      onDoubleTap: () => ffi.canvasModel.reset(),
-      child: SizedBox(
-        width: 120,
-        height: 26,
-        child: Center(
-          child: Container(
-            width: 56,
-            height: 5,
-            decoration: BoxDecoration(
-              color: Colors.white70,
-              borderRadius: BorderRadius.circular(3),
-              boxShadow: const [
-                BoxShadow(color: Colors.black54, blurRadius: 3),
-              ],
+    return LayoutBuilder(builder: (context, constraints) {
+      final right = constraints.maxWidth - covered.right;
+      final bottom = constraints.maxHeight - covered.bottom;
+      final width = min(120.0, right - covered.left);
+      final height = min(26.0, bottom - covered.top);
+      if (width <= 0 || height <= 0) return const SizedBox.shrink();
+
+      // Keep the handle reachable when zoom or pan takes the edge offscreen.
+      final left =
+          (imageBounds.center.dx - width / 2).clamp(covered.left, right - width);
+      final top =
+          (imageBounds.top - height / 2).clamp(covered.top, bottom - height);
+      return Stack(
+        children: [
+          Positioned(
+            left: left.toDouble(),
+            top: top.toDouble(),
+            width: width,
+            height: height,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onPanUpdate: (details) => onDrag(details.delta),
+              onDoubleTap: onReset,
+              child: Center(
+                child: Container(
+                  width: 56,
+                  height: 5,
+                  decoration: BoxDecoration(
+                    color: Colors.white70,
+                    borderRadius: BorderRadius.circular(3),
+                    boxShadow: const [
+                      BoxShadow(color: Colors.black54, blurRadius: 3),
+                    ],
+                  ),
+                ),
+              ),
             ),
           ),
-        ),
-      ),
-    );
+        ],
+      );
+    });
   }
 }
 

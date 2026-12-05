@@ -112,6 +112,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   // rustdesk-UU: the on-screen PC keyboard, and how far the toolbar and the
   // keyboard reach into the canvas (see CursorModel.uuObscuredBottom).
   bool _showPcKeyboard = false;
+  late bool _lastKeyboardWasSystem =
+      bind.mainGetLocalOption(key: kUuOptionKeyboardMode) == 'system';
+  bool _editingSideKeys = false;
   bool _uuLandscape = false;
   double _uuToolbarExtent = 0;
   double _uuKeyboardExtent = 0;
@@ -308,6 +311,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       );
 
   void onSoftKeyboardChanged(bool visible) {
+    if (!mounted || _editingSideKeys) return;
     if (!visible) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
       // [pi.version.isNotEmpty] -> check ready or not, avoid login without soft-keyboard
@@ -486,6 +490,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   void _openKeyboardUnlocked() {
+    if (!mounted) return;
+    _rememberKeyboard(wasSystem: true);
     inputModel.keyboardInputAllowed = true;
     gFFI.invokeMethod("enable_soft_keyboard", true);
     // destroy first, so that our _value trick can work
@@ -549,6 +555,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                   onPressed: () {
                     setState(() {
                       if (keyboardIsVisible) {
+                        _timer?.cancel();
                         _showEdit = false;
                         gFFI.invokeMethod("enable_soft_keyboard", false);
                         _mobileFocusNode.unfocus();
@@ -677,8 +684,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               showShortcuts: _uuSideKeysShowShortcuts,
               onPcKeyboard: _openPcKeyboard,
               onHideIme: _showEdit ? _hideSystemKeyboard : null,
-              onManageShortcuts: () =>
-                  showCustomShortcutsSheet(context, inputModel, isMac: isMac),
+              onEditKeys: _editSideKeys,
             ),
           ),
         ),
@@ -693,27 +699,81 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           ),
         ),
       ),
-      Positioned(
-        top: 0,
-        left: 0,
-        right: 0,
-        child: SafeArea(
-          child: Padding(
-            // Below the line of connection info.
-            padding: EdgeInsets.only(
-                top: 16 + band,
-                left: column,
-                right: _uuLandscape ? _uuToolbarExtent : 0),
-            child: Center(
-              child: gFFI.ffiModel.pi.isSet.isFalse ||
-                      gFFI.ffiModel.waitForFirstImage.isTrue
-                  ? const SizedBox.shrink()
-                  : UuCanvasDragHandle(ffi: gFFI),
-            ),
+      if (gFFI.ffiModel.pi.isSet.isTrue &&
+          gFFI.ffiModel.waitForFirstImage.isFalse)
+        Positioned.fill(
+          child: SafeArea(
+            child: _buildCanvasDragHandle(top: band, left: column),
           ),
         ),
-      ),
     ];
+  }
+
+  Widget _buildCanvasDragHandle({required double top, required double left}) {
+    return Selector<ImageModel, Size?>(
+      selector: (context, model) {
+        final image = model.image;
+        return image == null
+            ? null
+            : Size(image.width.toDouble(), image.height.toDouble());
+      },
+      builder: (context, imageSize, _) {
+        if (imageSize == null) return const SizedBox.shrink();
+        return Consumer<CanvasModel>(
+          builder: (context, canvas, _) {
+            final scale = _mobileImageScale(gFFI.ffiModel, canvas.scale);
+            if (!scale.isFinite || scale <= 0) return const SizedBox.shrink();
+            return UuCanvasDragHandle(
+              imageBounds: Rect.fromLTWH(
+                canvas.x,
+                canvas.y + canvas.getAdjustY(),
+                imageSize.width * scale,
+                imageSize.height * scale,
+              ),
+              covered: EdgeInsets.fromLTRB(
+                left,
+                top,
+                gFFI.cursorModel.uuObscuredRight,
+                gFFI.cursorModel.uuObscuredBottom,
+              ),
+              onDrag: (delta) {
+                if (canvas.locked) return;
+                canvas.panX(delta.dx);
+                canvas.panY(delta.dy);
+              },
+              onReset: canvas.reset,
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<void> _editSideKeys(bool startWithCommands) async {
+    if (_editingSideKeys) return;
+    _editingSideKeys = true;
+    _timer?.cancel();
+    if (_showEdit) {
+      setState(() => _showEdit = false);
+      _mobileFocusNode.unfocus();
+    }
+    try {
+      await gFFI.invokeMethod("enable_soft_keyboard", true);
+      if (!mounted) return;
+      await showUuSideKeyEditor(
+        context,
+        isMac: gFFI.ffiModel.pi.platform == kPeerPlatformMacOS,
+        showCommands: _uuSideKeysShowShortcuts,
+        startWithCommands: startWithCommands,
+      );
+    } finally {
+      _editingSideKeys = false;
+      if (mounted) {
+        _disableAndroidSoftKeyboard();
+        _physicalFocusNode.requestFocus();
+        SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
+      }
+    }
   }
 
   /// Records how far the toolbar or the PC keyboard covers the canvas, so
@@ -756,20 +816,23 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     ];
   }
 
-  /// The toolbar's keyboard button: opens whichever keyboard was used last.
-  /// While the phone's keyboard is in use it switches to the PC keyboard, so
-  /// there is always a way there (tablets with a floating keyboard keep the
-  /// toolbar on screen).
   void _onKeyboardButton() {
-    if (_showEdit ||
-        bind.mainGetLocalOption(key: kUuOptionKeyboardMode) != 'system') {
-      _openPcKeyboard();
-    } else {
+    if (_lastKeyboardWasSystem) {
       openKeyboard();
+    } else {
+      _openPcKeyboard();
     }
   }
 
+  void _rememberKeyboard({required bool wasSystem}) {
+    if (_lastKeyboardWasSystem == wasSystem) return;
+    _lastKeyboardWasSystem = wasSystem;
+    bind.mainSetLocalOption(
+        key: kUuOptionKeyboardMode, value: wasSystem ? 'system' : 'pc');
+  }
+
   void _hideSystemKeyboard() {
+    _timer?.cancel();
     setState(() => _showEdit = false);
     gFFI.invokeMethod("enable_soft_keyboard", false);
     _mobileFocusNode.unfocus();
@@ -777,8 +840,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   void _openPcKeyboard() {
-    bind.mainSetLocalOption(key: kUuOptionKeyboardMode, value: 'pc');
     if (_showPcKeyboard) return;
+    _rememberKeyboard(wasSystem: false);
+    _timer?.cancel();
     if (_showEdit) {
       _showEdit = false;
       gFFI.invokeMethod("enable_soft_keyboard", false);
@@ -797,7 +861,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   /// For typing text, e.g. Chinese with the phone's input method.
   void _switchToSystemKeyboard() {
-    bind.mainSetLocalOption(key: kUuOptionKeyboardMode, value: 'system');
     _closePcKeyboard();
     openKeyboard();
   }
@@ -846,7 +909,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     final canType = !ffiModel.viewOnly && ffiModel.keyboard;
     final platform = ffiModel.pi.platform;
     final isWinPeer = platform == kPeerPlatformWindows;
-    final isMacPeer = platform == kPeerPlatformMacOS;
     return [
       UuToolbarItem(Icons.tune, translate('Controls'), _openOperationPanel),
       if (canType)
@@ -855,12 +917,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       if (canType && ffiModel.isPeerAndroid)
         UuToolbarItem(Icons.smartphone, translate('Navigation keys'),
             () => gFFI.dialogManager.toggleMobileActionsOverlay(ffi: gFFI)),
-      if (canType && !ffiModel.isPeerAndroid)
+      if (canType && isWinPeer)
         UuToolbarItem(
-            Icons.bolt,
-            translate('Quick commands'),
-            () => showCustomShortcutsSheet(context, inputModel,
-                isMac: isMacPeer)),
+            Icons.grid_view, translate('All windows'), _showAllWindows),
       if (canType && isWinPeer)
         UuToolbarItem(
             Icons.desktop_windows_outlined,
@@ -874,6 +933,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     ];
   }
 
+  void _showAllWindows() => sendCustomShortcut(
+      inputModel, const CustomShortcut(name: '', win: true, key: 'VK_TAB'));
+
   void _openOperationPanel() {
     setState(() => _showEdit = false);
     final ffiModel = gFFI.ffiModel;
@@ -885,8 +947,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         peerId: widget.id,
         onExit: () => clientClose(sessionId, gFFI),
         onAllWindows: canType && ffiModel.pi.platform == kPeerPlatformWindows
-            ? () => sendCustomShortcut(inputModel,
-                const CustomShortcut(name: '', win: true, key: 'VK_TAB'))
+            ? _showAllWindows
             : null,
         onGestureHelp: () => setState(() => _showGestureHelp = true),
         onMoreActions: () => showActions(widget.id),
@@ -1633,6 +1694,12 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
   }
 }
 
+double _mobileImageScale(FfiModel ffiModel, double scale) {
+  if (!ffiModel.isPeerLinux) return scale;
+  final displays = ffiModel.pi.getCurDisplays();
+  return displays.isEmpty ? scale : scale / displays.first.scale;
+}
+
 class ImagePaint extends StatelessWidget {
   final FfiModel ffiModel;
   ImagePaint({Key? key, required this.ffiModel}) : super(key: key);
@@ -1641,13 +1708,7 @@ class ImagePaint extends StatelessWidget {
   Widget build(BuildContext context) {
     final m = Provider.of<ImageModel>(context);
     final c = Provider.of<CanvasModel>(context);
-    var s = c.scale;
-    if (ffiModel.isPeerLinux) {
-      final displays = ffiModel.pi.getCurDisplays();
-      if (displays.isNotEmpty) {
-        s = s / displays[0].scale;
-      }
-    }
+    final s = _mobileImageScale(ffiModel, c.scale);
     final adjust = c.getAdjustY();
     return CustomPaint(
       painter: ImagePainter(

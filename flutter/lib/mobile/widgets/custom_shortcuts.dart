@@ -226,6 +226,8 @@ class CustomShortcutStore {
   static Future<void> add(CustomShortcut s) =>
       _save([...shortcuts.value, s]);
 
+  static Future<void> reorder(List<CustomShortcut> list) => _save(list);
+
   static Future<void> replaceAt(int index, CustomShortcut s) {
     final list = [...shortcuts.value];
     if (index < 0 || index >= list.length) return Future.value();
@@ -261,8 +263,8 @@ Future<void> showCustomShortcutsSheet(
 Future<void> editCustomShortcut(BuildContext context,
     {int? index, bool isMac = false}) async {
   final list = CustomShortcutStore.shortcuts.value;
-  final initial =
-      index != null && index >= 0 && index < list.length ? list[index] : null;
+  if (index != null && (index < 0 || index >= list.length)) return;
+  final initial = index == null ? null : list[index];
   final result = await showModalBottomSheet<CustomShortcut>(
     context: context,
     backgroundColor: _kPanelColor,
@@ -274,7 +276,8 @@ Future<void> editCustomShortcut(BuildContext context,
   );
   if (result == null) return;
   if (initial != null) {
-    await CustomShortcutStore.replaceAt(index!, result);
+    await CustomShortcutStore.replaceAt(
+        CustomShortcutStore.shortcuts.value.indexOf(initial), result);
   } else {
     await CustomShortcutStore.add(result);
   }
