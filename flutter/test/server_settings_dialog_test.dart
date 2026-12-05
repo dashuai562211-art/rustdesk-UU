@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_hbb/mobile/widgets/dialog.dart';
 
@@ -34,5 +35,53 @@ void main() {
       textField.spellCheckConfiguration,
       const SpellCheckConfiguration.disabled(),
     );
+  });
+
+  testWidgets('pasting a relay address replaces only that server field',
+      (tester) async {
+    const address = '[2001:db8::1]:21117';
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.getData') return {'text': ' $address\n'};
+      return null;
+    });
+    addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+
+    final id = TextEditingController(text: 'id.example.test');
+    final relay = TextEditingController(text: 'old.example.test');
+    addTearDown(id.dispose);
+    addTearDown(relay.dispose);
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Column(
+          children: [
+            serverSettingsTextFormField(
+              label: 'ID Server',
+              controller: id,
+              errorMsg: '',
+              showPasteButton: true,
+            ),
+            serverSettingsTextFormField(
+              label: 'Relay Server',
+              controller: relay,
+              errorMsg: '',
+              showPasteButton: true,
+            ),
+          ],
+        ),
+      ),
+    ));
+
+    await tester.tap(find.descendant(
+      of: find.byType(TextFormField).last,
+      matching: find.byTooltip('Paste'),
+    ));
+    await tester.pump();
+
+    expect(id.text, 'id.example.test');
+    expect(relay.text, address);
   });
 }

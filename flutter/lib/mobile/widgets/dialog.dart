@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/widgets/api_server_warning.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
@@ -140,6 +141,7 @@ void showServerSettingsWithValue(
         controller: controller,
         errorMsg: errorMsg,
         validator: validator,
+        showPasteButton: true,
       ).workaroundFreezeLinuxMint();
     }
 
@@ -228,6 +230,7 @@ TextFormField serverSettingsTextFormField({
   String? Function(String?)? validator,
   bool autofocus = false,
   bool showLabelText = true,
+  bool showPasteButton = false,
   EdgeInsetsGeometry? contentPadding,
 }) {
   return TextFormField(
@@ -236,6 +239,32 @@ TextFormField serverSettingsTextFormField({
       labelText: showLabelText ? label : null,
       errorText: errorMsg.isEmpty ? null : errorMsg,
       contentPadding: contentPadding,
+      suffixIcon: showPasteButton
+          ? Builder(
+              builder: (context) => IconButton(
+                tooltip: MaterialLocalizations.of(context).pasteButtonLabel,
+                icon: const Icon(Icons.paste),
+                onPressed: () async {
+                  String? text;
+                  try {
+                    final data = await Clipboard.getData(Clipboard.kTextPlain);
+                    text = data?.text?.trim();
+                  } on PlatformException catch (error) {
+                    debugPrint('Could not read clipboard for server settings: ${error.code}');
+                  }
+                  if (!context.mounted) return;
+                  if (text == null || text.isEmpty) {
+                    showToast(translate('Failed'));
+                    return;
+                  }
+                  controller.value = TextEditingValue(
+                    text: text,
+                    selection: TextSelection.collapsed(offset: text.length),
+                  );
+                },
+              ),
+            )
+          : null,
     ),
     validator: validator,
     autofocus: autofocus,
