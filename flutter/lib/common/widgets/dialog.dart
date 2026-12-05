@@ -901,7 +901,7 @@ void wrongPasswordDialog(SessionID sessionId,
   dialogManager.show((setState, close, context) {
     cancel() {
       close();
-      closeConnection();
+      dialogManager.closeConnectionRoute();
     }
 
     submit() {
@@ -988,7 +988,7 @@ _connectDialog(
   dialogManager.show((setState, close, context) {
     cancel() {
       close();
-      closeConnection();
+      dialogManager.closeConnectionRoute();
     }
 
     submit() {
@@ -1020,7 +1020,7 @@ _connectDialog(
             dialogManager);
       } else {
         dialogManager.showLoading(translate('Logging in...'),
-            onCancel: closeConnection);
+            onCancel: dialogManager.closeConnectionRoute);
       }
     }
 
@@ -1398,7 +1398,7 @@ void showWaitAcceptDialog(SessionID sessionId, String type, String title,
   dialogManager.dismissAll();
   dialogManager.show((setState, close, context) {
     onCancel() {
-      closeConnection();
+      dialogManager.closeConnectionRoute();
     }
 
     return CustomAlertDialog(
@@ -2368,14 +2368,14 @@ void enter2FaDialog(
   dialogManager.show((setState, close, context) {
     cancel() {
       close();
-      closeConnection();
+      dialogManager.closeConnectionRoute();
     }
 
     submit() {
       gFFI.send2FA(sessionId, controller.text.trim(), trustThisDevice.value);
       close();
       dialogManager.showLoading(translate('Logging in...'),
-          onCancel: closeConnection);
+          onCancel: dialogManager.closeConnectionRoute);
     }
 
     late Dialog2FaField codeField;

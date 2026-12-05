@@ -65,4 +65,41 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
     expect(find.text(kMsgboxTextWaitingForImage), findsNothing);
   });
+
+  testWidgets('a file-transfer connection error returns to the remote screen',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: globalKey,
+      home: const Scaffold(body: Text('Home')),
+    ));
+    final navigator = globalKey.currentState!;
+    navigator.push<void>(MaterialPageRoute(
+      builder: (context) => const Scaffold(body: Text('Remote screen')),
+    ));
+    await tester.pumpAndSettle();
+
+    final transferOverlay = OverlayKeyState();
+    final dialogs = OverlayDialogManager()
+      ..setOverlayState(transferOverlay)
+      ..onCloseConnection = () => navigator.pop();
+    navigator.push<void>(MaterialPageRoute(
+      builder: (context) => Stack(
+        fit: StackFit.expand,
+        children: [
+          const Scaffold(body: Text('Transfer file')),
+          Overlay(key: transferOverlay.key),
+        ],
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    msgBox(gFFI.sessionId, 'error', 'Connection Error', 'Transfer unavailable',
+        '', dialogs);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Remote screen'), findsOneWidget);
+    expect(find.text('Transfer file'), findsNothing);
+  });
 }

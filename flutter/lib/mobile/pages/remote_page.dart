@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/mobile/pages/file_manager_page.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse_widgets.dart';
 import 'package:flutter_hbb/mobile/widgets/custom_shortcuts.dart';
@@ -684,7 +685,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               showShortcuts: _uuSideKeysShowShortcuts,
               onPcKeyboard: _openPcKeyboard,
               onHideIme: _showEdit ? _hideSystemKeyboard : null,
-              onEditKeys: _editSideKeys,
+              onAddCommand: _addSideCommand,
             ),
           ),
         ),
@@ -749,29 +750,28 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> _editSideKeys(bool startWithCommands) async {
+  Future<void> _addSideCommand() async {
     if (_editingSideKeys) return;
     _editingSideKeys = true;
     _timer?.cancel();
-    if (_showEdit) {
-      setState(() => _showEdit = false);
-      _mobileFocusNode.unfocus();
-    }
+    _mobileFocusNode.unfocus();
     try {
       await gFFI.invokeMethod("enable_soft_keyboard", true);
       if (!mounted) return;
-      await showUuSideKeyEditor(
+      await editCustomShortcut(
         context,
         isMac: gFFI.ffiModel.pi.platform == kPeerPlatformMacOS,
-        showCommands: _uuSideKeysShowShortcuts,
-        startWithCommands: startWithCommands,
       );
     } finally {
       _editingSideKeys = false;
       if (mounted) {
-        _disableAndroidSoftKeyboard();
-        _physicalFocusNode.requestFocus();
-        SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
+        if (_showEdit) {
+          _mobileFocusNode.requestFocus();
+        } else {
+          _disableAndroidSoftKeyboard();
+          _physicalFocusNode.requestFocus();
+          SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
+        }
       }
     }
   }
@@ -939,16 +939,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   void _openOperationPanel() {
     setState(() => _showEdit = false);
     final ffiModel = gFFI.ffiModel;
-    final canType = !ffiModel.viewOnly && ffiModel.keyboard;
     showUuOperationPanel(
       context,
       UuOperationActions(
         ffi: gFFI,
         peerId: widget.id,
         onExit: () => clientClose(sessionId, gFFI),
-        onAllWindows: canType && ffiModel.pi.platform == kPeerPlatformWindows
-            ? _showAllWindows
-            : null,
+        onFileTransfer: isWeb ? null : _openFileTransfer,
         onGestureHelp: () => setState(() => _showGestureHelp = true),
         onMoreActions: () => showActions(widget.id),
         onDisplaySettings: bind.mainGetBuildinOption(
@@ -967,6 +964,27 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         },
       ),
     );
+  }
+
+  Future<void> _openFileTransfer() async {
+    final connToken = bind.sessionGetConnToken(sessionId: sessionId);
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (context) => FileManagerPage(
+          id: widget.id,
+          loginMethod: widget.loginMethod,
+          password: widget.password,
+          isSharedPassword: widget.isSharedPassword,
+          forceRelay: widget.forceRelay,
+          connToken: connToken,
+          fromRemoteSession: true,
+        ),
+      ),
+    );
+    if (mounted) {
+      _disableAndroidSoftKeyboard();
+      _physicalFocusNode.requestFocus();
+    }
   }
 
   /// Switches between portrait and landscape; the page resets it on exit.

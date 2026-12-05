@@ -431,8 +431,7 @@ class UuOperationActions {
   final VoidCallback? onDisplaySettings;
   final VoidCallback? onChat;
 
-  /// Shows every open window (Win+Tab), for Windows peers.
-  final VoidCallback? onAllWindows;
+  final VoidCallback? onFileTransfer;
 
   /// Whether to offer the touch/mouse mode and virtual mouse controls.
   final bool showModeControls;
@@ -449,7 +448,7 @@ class UuOperationActions {
     required this.onModeChanged,
     this.onDisplaySettings,
     this.onChat,
-    this.onAllWindows,
+    this.onFileTransfer,
     this.showModeControls = true,
   });
 }
@@ -680,9 +679,9 @@ class _UuOperationPanelState extends State<_UuOperationPanel> {
               _tile(Icons.logout, translate('Exit remote control'),
                   onTap: _closeThen(a.onExit)),
               const SizedBox(width: 10),
-              if (a.onAllWindows != null) ...[
-                _tile(Icons.grid_view, translate('All windows'),
-                    onTap: _closeThen(a.onAllWindows!)),
+              if (a.onFileTransfer != null) ...[
+                _tile(Icons.folder_copy_outlined, translate('Transfer file'),
+                    onTap: _closeThen(a.onFileTransfer!)),
                 const SizedBox(width: 10),
               ],
               Expanded(

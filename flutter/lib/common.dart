@@ -785,6 +785,7 @@ class OverlayKeyState {
 
 class OverlayDialogManager {
   final Map<String, Dialog> _dialogs = {};
+  VoidCallback? onCloseConnection;
   var _overlayKeyState = OverlayKeyState();
   int _tagCount = 0;
 
@@ -809,10 +810,22 @@ class OverlayDialogManager {
     _overlayKeyState = overlayKeyState;
   }
 
+  void closeConnectionRoute() {
+    final onClose = onCloseConnection;
+    if (onClose == null) {
+      closeConnection();
+    } else {
+      onClose();
+    }
+  }
+
+  String _backInterceptorName(String tag) =>
+      onCloseConnection == null ? tag : '${identityHashCode(this)}-$tag';
+
   void dismissAll() {
     _dialogs.forEach((key, value) {
       value.complete(null);
-      BackButtonInterceptor.removeByName(key);
+      BackButtonInterceptor.removeByName(_backInterceptorName(key));
     });
     _dialogs.clear();
   }
@@ -820,7 +833,7 @@ class OverlayDialogManager {
   void dismissByTag(String tag) {
     _dialogs[tag]?.complete(null);
     _dialogs.remove(tag);
-    BackButtonInterceptor.removeByName(tag);
+    BackButtonInterceptor.removeByName(_backInterceptorName(tag));
   }
 
   Future<T?> show<T>(DialogBuilder builder,
@@ -855,7 +868,7 @@ class OverlayDialogManager {
       } catch (e) {
         debugPrint("Dialog complete catch error: $e");
       }
-      BackButtonInterceptor.removeByName(dialogTag);
+      BackButtonInterceptor.removeByName(_backInterceptorName(dialogTag));
     }
 
     dialog.entry = OverlayEntry(builder: (context) {
@@ -884,7 +897,7 @@ class OverlayDialogManager {
         close();
       }
       return true;
-    }, name: dialogTag);
+    }, name: _backInterceptorName(dialogTag));
     return dialog.completer.future;
   }
 
@@ -1191,7 +1204,7 @@ void msgBox(SessionID sessionId, String type, String title, String text,
         value: 'N',
       );
       dialogManager.dismissAll();
-      closeConnection();
+      dialogManager.closeConnectionRoute();
     }
 
     void continueSession() {
@@ -1234,7 +1247,7 @@ void msgBox(SessionID sessionId, String type, String title, String text,
     } else {
       // https://github.com/rustdesk/rustdesk/blob/5e9a31340b899822090a3731769ae79c6bf5f3e5/src/ui/common.tis#L263
       if (!type.contains("custom") && desktopType != DesktopType.portForward) {
-        closeConnection();
+        dialogManager.closeConnectionRoute();
       }
     }
   }

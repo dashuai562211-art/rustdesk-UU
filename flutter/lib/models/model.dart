@@ -166,6 +166,11 @@ class FfiModel with ChangeNotifier {
   bool get isPeerLinux => _pi.platform == kPeerPlatformLinux;
   bool get isPeerWindows => _pi.platform == kPeerPlatformWindows;
 
+  bool get _isCompanionFileTransfer =>
+      isMobile &&
+      parent.target?.connType == ConnType.fileTransfer &&
+      sessionId != gFFI.sessionId;
+
   bool get viewOnly => _viewOnly;
   bool get showMyCursor => _showMyCursor;
 
@@ -271,6 +276,7 @@ class FfiModel with ChangeNotifier {
     cachedPeerData.streamType = streamType;
     _secure = secure;
     _direct = direct;
+    if (_isCompanionFileTransfer) return;
     try {
       var connectionType = ConnectionTypeState.find(peerId);
       connectionType.setSecure(secure);
@@ -429,7 +435,9 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'update_voice_call_state') {
         parent.target?.serverModel.updateVoiceCallState(evt);
       } else if (name == 'fingerprint') {
-        FingerprintState.find(peerId).value = evt['fingerprint'] ?? '';
+        if (!_isCompanionFileTransfer) {
+          FingerprintState.find(peerId).value = evt['fingerprint'] ?? '';
+        }
       } else if (name == "sync_peer_hash_password_to_personal_ab") {
         if (desktopType == DesktopType.main || isWeb || isMobile) {
           final id = evt['id'];
@@ -1072,7 +1080,7 @@ class FfiModel with ChangeNotifier {
     if (showNoteEdit) {
       await showConnEndAuditDialogCloseCanceled(
           ffi: parent.target!, type: type, title: title, text: text);
-      closeConnection();
+      dialogManager.closeConnectionRoute();
     } else {
       VoidCallback? onSubmit;
       if (noteAllowed && hasRetry) {
@@ -1082,7 +1090,7 @@ class FfiModel with ChangeNotifier {
           _timer = null;
           await showConnEndAuditDialogCloseCanceled(
               ffi: ffi, type: type, title: title, text: text);
-          closeConnection();
+          dialogManager.closeConnectionRoute();
         };
       }
       msgBox(sessionId, type, title, text, link, dialogManager,
@@ -1123,7 +1131,7 @@ class FfiModel with ChangeNotifier {
     clearPermissions();
     dialogManager.dismissAll();
     dialogManager.showLoading(translate('Connecting...'),
-        onCancel: closeConnection);
+        onCancel: dialogManager.closeConnectionRoute);
   }
 
   Future<void> showRelayHintDialog(
@@ -1146,13 +1154,13 @@ class FfiModel with ChangeNotifier {
           ffi: parent.target!, type: type, title: title, text: text2)) {
         return;
       }
-      closeConnection();
+      dialogManager.closeConnectionRoute();
       return;
     }
 
     dialogManager.show(tag: '$sessionId-$type', (setState, close, context) {
       onClose() {
-        closeConnection();
+        dialogManager.closeConnectionRoute();
         close();
       }
 
@@ -1392,10 +1400,12 @@ class FfiModel with ChangeNotifier {
       _pi.currentDisplay = currentDisplay;
     }
 
-    try {
-      CurrentDisplayState.find(peerId).value = _pi.currentDisplay;
-    } catch (e) {
-      //
+    if (!_isCompanionFileTransfer) {
+      try {
+        CurrentDisplayState.find(peerId).value = _pi.currentDisplay;
+      } catch (e) {
+        //
+      }
     }
 
     final connType = parent.target?.connType;

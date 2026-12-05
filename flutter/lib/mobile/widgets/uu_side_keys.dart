@@ -1,11 +1,9 @@
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/mobile/widgets/custom_shortcuts.dart';
-import 'package:flutter_hbb/mobile/widgets/uu_cloud.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
@@ -120,7 +118,7 @@ class UuSideKeys extends StatefulWidget {
   /// Hides the phone's keyboard; null when it is not open.
   final VoidCallback? onHideIme;
 
-  final ValueChanged<bool> onEditKeys;
+  final VoidCallback onAddCommand;
 
   const UuSideKeys({
     Key? key,
@@ -129,7 +127,7 @@ class UuSideKeys extends StatefulWidget {
     required this.vertical,
     required this.showShortcuts,
     required this.onPcKeyboard,
-    required this.onEditKeys,
+    required this.onAddCommand,
     this.onHideIme,
   }) : super(key: key);
 
@@ -143,6 +141,7 @@ class UuSideKeys extends StatefulWidget {
 
 class _UuSideKeysState extends State<UuSideKeys> {
   InputModel get _im => widget.inputModel;
+  bool _editing = false;
 
   @override
   void initState() {
@@ -166,7 +165,7 @@ class _UuSideKeysState extends State<UuSideKeys> {
     if (mounted) setState(() {});
   }
 
-  Widget _btn(String label, VoidCallback onTap,
+  Widget _btn(String label, VoidCallback? onTap,
       {bool active = false,
       IconData? icon,
       double? width,
@@ -177,10 +176,12 @@ class _UuSideKeysState extends State<UuSideKeys> {
       borderRadius: BorderRadius.circular(8),
       child: InkWell(
         borderRadius: BorderRadius.circular(8),
-        onTap: () {
-          HapticFeedback.selectionClick();
-          onTap();
-        },
+        onTap: onTap == null
+            ? null
+            : () {
+                HapticFeedback.selectionClick();
+                onTap();
+              },
         onLongPress: onLongPress,
         child: Container(
           height: 36,
@@ -214,10 +215,11 @@ class _UuSideKeysState extends State<UuSideKeys> {
           active: pinned,
           width: width,
           tooltip: translate('Show shortcut panel')),
-      _btn('', _editKeys,
-          icon: Icons.edit_outlined,
+      _btn('', _toggleEditing,
+          icon: _editing ? Icons.check : Icons.edit_outlined,
+          active: _editing,
           width: width,
-          tooltip: '${translate('Edit')} · ${translate('Keyboard shortcuts')}'),
+          tooltip: _editing ? translate('OK') : translate('Edit')),
       if (widget.onHideIme != null)
         _btn('', widget.onHideIme!,
             icon: Icons.keyboard_hide_outlined,
@@ -226,17 +228,59 @@ class _UuSideKeysState extends State<UuSideKeys> {
     ];
   }
 
-  void _editKeys({bool commands = false}) {
-    setState(() => _im.ctrl = _im.alt = _im.shift = _im.command = false);
-    widget.onEditKeys(commands);
+  void _toggleEditing() {
+    setState(() {
+      _editing = !_editing;
+      if (_editing) {
+        _im.ctrl = _im.alt = _im.shift = _im.command = false;
+      }
+    });
+  }
+
+  Future<void> _addKey() async {
+    final choices = _availableKeys.difference(_sideKeys.value.toSet());
+    if (choices.isEmpty) return;
+    final selected = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text(translate('Add')),
+        children: [
+          for (final key in choices)
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(context).pop(key),
+              child: Text(_sideKeyLabel(key, isMac: widget.isMac)),
+            ),
+        ],
+      ),
+    );
+    if (selected != null && !_sideKeys.value.contains(selected)) {
+      await _saveSideKeys([..._sideKeys.value, selected]);
+    }
   }
 
   List<Widget> _keys({double? width}) => [
-        for (final key in _sideKeys.value) _keyButton(key, width: width),
+        if (_editing && _sideKeys.value.length < _availableKeys.length)
+          _btn('', _addKey,
+              icon: Icons.add, width: width, tooltip: translate('Add')),
+        for (final key in _sideKeys.value)
+          if (_editing)
+            _editableKey(
+              key,
+              _keyButton(key, width: width),
+              onDelete: () => _saveSideKeys(
+                  _sideKeys.value.where((item) => item != key).toList()),
+              onMove: (source) =>
+                  _moveItem(source, key, _sideKeys.value, _saveSideKeys),
+            )
+          else
+            _keyButton(key, width: width),
       ];
 
   Widget _keyButton(String key, {double? width}) {
     final label = _sideKeyLabel(key, isMac: widget.isMac);
+    if (_editing) {
+      return _btn(label, null, icon: _keyIcons[key], width: width);
+    }
     Widget mod(bool on, void Function(bool) set) =>
         _btn(label, () => setState(() => set(!on)), active: on, width: width);
     switch (key) {
@@ -254,11 +298,53 @@ class _UuSideKeysState extends State<UuSideKeys> {
   }
 
   List<Widget> _shortcuts({double? width}) => [
-        for (final s in CustomShortcutStore.shortcuts.value)
-          _btn(s.displayName(isMac: widget.isMac),
-              () => sendCustomShortcut(_im, s),
-              width: width, onLongPress: () => _editKeys(commands: true)),
+        if (_editing)
+          _btn('', widget.onAddCommand,
+              icon: Icons.add,
+              width: width,
+              tooltip: translate('Add quick command')),
+        for (final command in CustomShortcutStore.shortcuts.value)
+          _shortcutButton(command, width),
       ];
+
+  Widget _shortcutButton(CustomShortcut command, double? width) {
+    final label = command.displayName(isMac: widget.isMac);
+    if (!_editing) {
+      return _btn(label, () => sendCustomShortcut(_im, command),
+          width: width, onLongPress: _toggleEditing);
+    }
+    return _editableKey(
+      command,
+      _btn(label, null, width: width),
+      onDelete: () => CustomShortcutStore.removeAt(
+          CustomShortcutStore.shortcuts.value.indexOf(command)),
+      onMove: (source) => _moveItem(
+          source, command, CustomShortcutStore.shortcuts.value,
+          CustomShortcutStore.reorder),
+    );
+  }
+
+  void _moveItem<T>(
+      T source, T target, List<T> items, ValueChanged<List<T>> save) {
+    final from = items.indexOf(source);
+    final to = items.indexOf(target);
+    if (from < 0 || to < 0 || from == to) return;
+    final ordered = [...items];
+    ordered.insert(to, ordered.removeAt(from));
+    save(ordered);
+  }
+
+  Widget _editableKey<T extends Object>(T item, Widget button,
+      {required VoidCallback onDelete, required ValueChanged<T> onMove}) {
+    return UuEditableKeyTile<T>(
+      key: ValueKey(item),
+      item: item,
+      deleteLabel: translate('Delete'),
+      onDelete: onDelete,
+      onMove: onMove,
+      child: button,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -324,181 +410,101 @@ class _UuSideKeysState extends State<UuSideKeys> {
   }
 }
 
-Future<void> showUuSideKeyEditor(
-  BuildContext context, {
-  required bool isMac,
-  required bool showCommands,
-  required bool startWithCommands,
-}) {
-  if (showCommands && UuCloudSync.instance.enabled) {
-    UuCloudSync.instance.sync();
-  }
-  return showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    backgroundColor: _kPanelColor,
-    builder: (context) => _SideKeyEditor(
-      isMac: isMac,
-      showCommands: showCommands,
-      startWithCommands: startWithCommands,
-    ),
-  );
-}
-
-class _SideKeyEditor extends StatelessWidget {
-  final bool isMac;
-  final bool showCommands;
-  final bool startWithCommands;
-
-  const _SideKeyEditor({
-    required this.isMac,
-    required this.showCommands,
-    required this.startWithCommands,
+class UuEditableKeyTile<T extends Object> extends StatefulWidget {
+  const UuEditableKeyTile({
+    super.key,
+    required this.item,
+    required this.deleteLabel,
+    required this.onDelete,
+    required this.onMove,
+    required this.child,
   });
 
-  Future<void> _addKey(BuildContext context) async {
-    final choices = _availableKeys.difference(_sideKeys.value.toSet());
-    if (choices.isEmpty) return;
-    final selected = await showDialog<String>(
-      context: context,
-      builder: (context) => SimpleDialog(
-        title: Text(translate('Add')),
-        children: [
-          for (final key in choices)
-            SimpleDialogOption(
-              onPressed: () => Navigator.of(context).pop(key),
-              child: Text(_sideKeyLabel(key, isMac: isMac)),
-            ),
-        ],
-      ),
-    );
-    if (selected != null && !_sideKeys.value.contains(selected)) {
-      await _saveSideKeys([..._sideKeys.value, selected]);
-    }
+  final T item;
+  final String deleteLabel;
+  final VoidCallback onDelete;
+  final ValueChanged<T> onMove;
+  final Widget child;
+
+  @override
+  State<UuEditableKeyTile<T>> createState() => _UuEditableKeyTileState<T>();
+}
+
+class _UuEditableKeyTileState<T extends Object>
+    extends State<UuEditableKeyTile<T>> {
+  EdgeDraggingAutoScroller? _autoScroller;
+
+  void _stopAutoScroll() {
+    _autoScroller?.stopAutoScroll();
+    _autoScroller = null;
+  }
+
+  @override
+  void dispose() {
+    _stopAutoScroll();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final editors = [
-      _editorList<String>(
-        items: _sideKeys,
-        label: (key) => _sideKeyLabel(key, isMac: isMac),
-        add: () => _addKey(context),
-        saveOrder: _saveSideKeys,
-        remove: (key) => _saveSideKeys(
-            _sideKeys.value.where((item) => item != key).toList()),
-      ),
-      if (showCommands)
-        _editorList<CustomShortcut>(
-          items: CustomShortcutStore.shortcuts,
-          label: (command) => command.displayName(isMac: isMac),
-          subtitle: (command) => command.comboLabel(isMac: isMac),
-          add: () => editCustomShortcut(context, isMac: isMac),
-          saveOrder: CustomShortcutStore.reorder,
-          remove: (command) => CustomShortcutStore.removeAt(
-              CustomShortcutStore.shortcuts.value.indexOf(command)),
-          edit: (command) => editCustomShortcut(
-            context,
-            isMac: isMac,
-            index: CustomShortcutStore.shortcuts.value.indexOf(command),
-          ),
+    return DragTarget<T>(
+      onWillAcceptWithDetails: (details) => details.data != widget.item,
+      onAcceptWithDetails: (details) => widget.onMove(details.data),
+      builder: (context, hovering, _) => LongPressDraggable<T>(
+        data: widget.item,
+        maxSimultaneousDrags: 1,
+        onDragUpdate: (details) {
+          final scrollable = Scrollable.maybeOf(context);
+          if (scrollable == null) return;
+          _autoScroller ??=
+              EdgeDraggingAutoScroller(scrollable, velocityScalar: 20);
+          _autoScroller!.startAutoScrollIfNecessary(Rect.fromCenter(
+              center: details.globalPosition, width: 32, height: 32));
+        },
+        onDragCompleted: _stopAutoScroll,
+        onDraggableCanceled: (_, __) => _stopAutoScroll(),
+        feedback: Material(
+          color: Colors.transparent,
+          child: widget.child,
         ),
-    ];
-    return DefaultTabController(
-      length: editors.length,
-      initialIndex: showCommands && startWithCommands ? 1 : 0,
-      child: SafeArea(
-        top: false,
-        child: SizedBox(
-          height: MediaQuery.sizeOf(context).height * 0.75,
-          child: Column(
-            children: [
-              ListTile(
-                title: Text(translate('Keyboard shortcuts'),
-                    style: const TextStyle(color: Colors.white)),
-                trailing: showCommands
-                    ? IconButton(
-                        tooltip: translate('Cloud sync'),
-                        icon: const Icon(Icons.cloud_outlined,
-                            color: Colors.white),
-                        onPressed: () => showUuCloudDialog(context),
-                      )
-                    : null,
-              ),
-              if (showCommands)
-                TabBar(
-                  labelColor: Colors.white,
-                  unselectedLabelColor: Colors.white70,
-                  tabs: [
-                    Tab(text: translate('Keyboard')),
-                    Tab(text: translate('Quick commands')),
-                  ],
+        childWhenDragging: Opacity(opacity: 0.35, child: widget.child),
+        child: Stack(
+          children: [
+            if (hovering.isEmpty)
+              widget.child
+            else
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  border: Border.all(color: _kActiveColor),
+                  borderRadius: BorderRadius.circular(8),
                 ),
-              Expanded(child: TabBarView(children: editors)),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _editorList<T extends Object>({
-    required ValueListenable<List<T>> items,
-    required String Function(T) label,
-    String Function(T)? subtitle,
-    required VoidCallback add,
-    required ValueChanged<List<T>> saveOrder,
-    required ValueChanged<T> remove,
-    ValueChanged<T>? edit,
-  }) {
-    return ValueListenableBuilder<List<T>>(
-      valueListenable: items,
-      builder: (context, list, _) => ReorderableListView.builder(
-        buildDefaultDragHandles: false,
-        proxyDecorator: (child, _, __) =>
-            Material(color: _kKeyColor, child: child),
-        header: Align(
-          alignment: Alignment.centerRight,
-          child: TextButton.icon(
-            onPressed: add,
-            icon: const Icon(Icons.add),
-            label: Text(translate('Add')),
-            style: TextButton.styleFrom(foregroundColor: Colors.white),
-          ),
-        ),
-        itemCount: list.length,
-        onReorder: (oldIndex, newIndex) {
-          if (!identical(list, items.value)) return;
-          final index = newIndex > oldIndex ? newIndex - 1 : newIndex;
-          if (index == oldIndex) return;
-          final ordered = [...list];
-          ordered.insert(index, ordered.removeAt(oldIndex));
-          saveOrder(ordered);
-        },
-        itemBuilder: (context, index) {
-          final item = list[index];
-          return ListTile(
-            key: ValueKey(item),
-            textColor: Colors.white,
-            iconColor: Colors.white70,
-            leading: ReorderableDragStartListener(
-              index: index,
-              child: const Padding(
-                padding: EdgeInsets.all(8),
-                child: Icon(Icons.drag_handle),
+                child: widget.child,
+              ),
+            Positioned(
+              top: 0,
+              right: 0,
+              child: Tooltip(
+                message: widget.deleteLabel,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: widget.onDelete,
+                  child: const SizedBox(
+                    width: 22,
+                    height: 20,
+                    child: Align(
+                      alignment: Alignment.topRight,
+                      child: CircleAvatar(
+                        radius: 8,
+                        backgroundColor: Color(0xFFB42318),
+                        child: Icon(Icons.close, color: Colors.white, size: 12),
+                      ),
+                    ),
+                  ),
+                ),
               ),
             ),
-            title: Text(label(item)),
-            subtitle: subtitle == null ? null : Text(subtitle(item)),
-            onTap: edit == null ? null : () => edit(item),
-            trailing: IconButton(
-              tooltip: translate('Delete'),
-              icon: const Icon(Icons.delete_outline),
-              onPressed: () => remove(item),
-            ),
-          );
-        },
+          ],
+        ),
       ),
     );
   }
