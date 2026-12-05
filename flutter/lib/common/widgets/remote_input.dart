@@ -9,6 +9,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/mobile/widgets/two_finger_gesture.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 
@@ -86,8 +87,6 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
       _RawTouchGestureDetectorRegionState();
 }
 
-enum _TwoFingerMode { undecided, scroll, zoom }
-
 /// touchMode only:
 ///   LongPress -> right click
 ///   OneFingerPan -> start/end -> left down start/end
@@ -133,19 +132,11 @@ class _RawTouchGestureDetectorRegionState
   Offset _holdToDragLastPos = Offset.zero;
   OverlayEntry? _holdToDragHint;
 
-  // Mobile mouse mode: the first clear two-finger movement decides between
-  // scrolling (fingers move together) and zooming the canvas (fingers pinch).
-  // The choice lasts until the fingers lift.
-  // A pinch must change the finger span by 15% before it counts as zoom, so
-  // fingers drifting apart a little while scrolling keep scrolling.
-  static const double _kPinchDecideThreshold = 0.15;
-  static const double _kScrollDecideDistance = 10.0;
   // Finger travel in logical pixels per mouse wheel notch at slow speed.
   static const double _kTwoFingerScrollStep = 10.0;
   // Faster swipes scroll further per pixel, like a touchpad, up to this factor.
   static const double _kTwoFingerScrollMaxBoost = 4.0;
-  _TwoFingerMode _twoFingerMode = _TwoFingerMode.undecided;
-  Offset _twoFingerTravel = Offset.zero;
+  TwoFingerGesture? _twoFingerGesture;
   double _twoFingerScrollIntegral = 0;
 
   FFI get ffi => widget.ffi;
@@ -270,9 +261,28 @@ class _RawTouchGestureDetectorRegionState
 
   @override
   Widget build(BuildContext context) {
-    return RawGestureDetector(
+    final detector = RawGestureDetector(
       child: widget.child,
       gestures: makeGestures(context),
+    );
+    if (!_useTwoFingerScroll) {
+      _twoFingerGesture = null;
+      return detector;
+    }
+
+    final gesture = _twoFingerGesture ??= TwoFingerGesture();
+    void trackPointer(PointerEvent event) {
+      if (!kTouchBasedDeviceKinds.contains(event.kind)) return;
+      gesture.track(event);
+      if (event is! PointerMoveEvent) _twoFingerScrollIntegral = 0;
+    }
+
+    return Listener(
+      onPointerDown: trackPointer,
+      onPointerMove: trackPointer,
+      onPointerUp: trackPointer,
+      onPointerCancel: trackPointer,
+      child: detector,
     );
   }
 
@@ -626,8 +636,6 @@ class _RawTouchGestureDetectorRegionState
       return;
     }
     if (!_holdToDragActive) _cancelHoldToDragTimer();
-    _twoFingerMode = _TwoFingerMode.undecided;
-    _twoFingerTravel = Offset.zero;
     _twoFingerScrollIntegral = 0;
     if (isSpecialHoldDragActive) {
       // Initialize the last focal point to calculate deltas manually.
@@ -650,30 +658,8 @@ class _RawTouchGestureDetectorRegionState
     }
 
     if (_useTwoFingerScroll) {
-      if (_twoFingerMode == _TwoFingerMode.undecided) {
-        _twoFingerTravel += d.focalPointDelta;
-        if ((d.scale - 1.0).abs() > _kPinchDecideThreshold) {
-          _twoFingerMode = _TwoFingerMode.zoom;
-        } else if (_twoFingerTravel.distance > _kScrollDecideDistance) {
-          _twoFingerMode = _TwoFingerMode.scroll;
-        } else {
-          return;
-        }
-      }
-      if (_twoFingerMode == _TwoFingerMode.scroll) {
-        // Same direction as the three-finger scroll: the content follows the fingers.
-        final dy = d.focalPointDelta.dy;
-        final boost =
-            (1 + (dy.abs() - 4) / 8).clamp(1.0, _kTwoFingerScrollMaxBoost);
-        _twoFingerScrollIntegral += dy * boost / _kTwoFingerScrollStep;
-        final steps = _twoFingerScrollIntegral.truncate();
-        if (steps != 0) {
-          _twoFingerScrollIntegral -= steps;
-          // One wheel event carries all the notches.
-          await inputModel.scroll(steps);
-        }
-        return;
-      }
+      await _updateMobileTwoFingerGesture(d);
+      return;
     }
 
     if (canvasLocked) return;
@@ -694,12 +680,34 @@ class _RawTouchGestureDetectorRegionState
       // mobile
       ffi.canvasModel.updateScale(d.scale / _scale, d.focalPoint);
       _scale = d.scale;
-      // In mouse mode the canvas moves with three fingers only, so a
-      // two-finger scroll that drifts into a pinch never drags the screen.
-      if (!_useTwoFingerScroll) {
-        ffi.canvasModel.panX(d.focalPointDelta.dx);
-        ffi.canvasModel.panY(d.focalPointDelta.dy);
-      }
+      ffi.canvasModel.panX(d.focalPointDelta.dx);
+      ffi.canvasModel.panY(d.focalPointDelta.dy);
+    }
+  }
+
+  Future<void> _updateMobileTwoFingerGesture(ScaleUpdateDetails d) async {
+    final gesture = _twoFingerGesture;
+    if (d.pointerCount != 2 || gesture == null) return;
+
+    switch (gesture.decide()) {
+      case TwoFingerMode.undecided:
+        return;
+      case TwoFingerMode.zoom:
+        if (canvasLocked) return;
+        final factor = gesture.takeZoomFactor();
+        if (factor != null) ffi.canvasModel.updateScale(factor, d.focalPoint);
+        return;
+      case TwoFingerMode.scroll:
+        // Same direction as the three-finger scroll: the content follows the fingers.
+        final dy = d.focalPointDelta.dy;
+        final boost =
+            (1 + (dy.abs() - 4) / 8).clamp(1.0, _kTwoFingerScrollMaxBoost);
+        _twoFingerScrollIntegral += dy * boost / _kTwoFingerScrollStep;
+        final steps = _twoFingerScrollIntegral.truncate();
+        if (steps != 0) {
+          _twoFingerScrollIntegral -= steps;
+          await inputModel.scroll(steps);
+        }
     }
   }
 
@@ -716,7 +724,6 @@ class _RawTouchGestureDetectorRegionState
     } else {
       // mobile
       _scale = 1;
-      _twoFingerMode = _TwoFingerMode.undecided;
       // No idea why we need to set the view style to "" here.
       // bind.sessionSetViewStyle(sessionId: sessionId, value: "");
     }

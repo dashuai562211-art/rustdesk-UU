@@ -1,7 +1,9 @@
 package com.carriez.flutter_hbb
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
 import io.flutter.plugin.common.MethodCall
@@ -23,9 +25,49 @@ internal class DocumentPicker(private val activity: Activity) {
                 result.success((activity.getExternalFilesDir(null) ?: activity.filesDir).path)
             }
             "document_folder" -> pick(result, call.argument<Boolean>("share") == true)
+            "document_view" -> view(result, call.argument<String>("path"))
             else -> return false
         }
         return true
+    }
+
+    private fun view(result: MethodChannel.Result, path: String?) {
+        if (path.isNullOrEmpty()) {
+            result.error("document_failed", "Invalid document location", null)
+            return
+        }
+        thread {
+            try {
+                val document = storage.backend(path).stat(path)
+                if (document == null || document.getBoolean("directory")) {
+                    activity.runOnUiThread { result.success(false) }
+                    return@thread
+                }
+                val uri = Uri.parse(document.getString("uri"))
+                val mime = activity.contentResolver.getType(uri)
+                    ?: DocumentTree.mime(document.getString("name"))
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, mime)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                activity.runOnUiThread {
+                    if (activity.isFinishing || activity.isDestroyed) {
+                        result.success(false)
+                        return@runOnUiThread
+                    }
+                    try {
+                        activity.startActivity(intent)
+                        result.success(true)
+                    } catch (_: ActivityNotFoundException) {
+                        result.success(false)
+                    } catch (error: Exception) {
+                        result.error("document_failed", error.message, null)
+                    }
+                }
+            } catch (error: Exception) {
+                activity.runOnUiThread { result.error("document_failed", error.message, null) }
+            }
+        }
     }
 
     private fun pick(result: MethodChannel.Result, share: Boolean) {

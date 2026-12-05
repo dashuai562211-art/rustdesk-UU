@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_breadcrumb/flutter_breadcrumb.dart';
+import 'package:flutter_hbb/mobile/widgets/phone_file_picker.dart';
 import 'package:flutter_hbb/models/file_model.dart';
 import 'package:get/get.dart';
 import 'package:uuid/uuid.dart';
@@ -71,6 +72,19 @@ extension SelectModeExt on Rx<SelectMode> {
   }
 }
 
+class _PhoneTransferBatch {
+  _PhoneTransferBatch(this.destination, {this.upload});
+
+  final String destination;
+  final PhoneFileSelection? upload;
+  final files = <int, Entry>{};
+  bool dispatching = true;
+  bool canceled = false;
+  bool dispatchFailed = false;
+
+  bool get isDownload => upload == null;
+}
+
 class _FileManagerPageState extends State<FileManagerPage> {
   late final FFI _ffi;
   final _overlayKeyState = OverlayKeyState();
@@ -85,6 +99,10 @@ class _FileManagerPageState extends State<FileManagerPage> {
   FileDirectory get currentDir => currentFileController.directory.value;
   DirectoryOptions get currentOptions => currentFileController.options.value;
   final _uniqueKey = UniqueKey();
+  final _stagedUploads = <PhoneFileSelection>{};
+  PhoneFileSelection? _phoneFiles;
+  _PhoneTransferBatch? _phoneBatch;
+  bool _phonePickerActive = false;
 
   Future<T> _runAndroidDocumentPicker<T>(Future<T> Function() action) async {
     _ffi.ffiModel.beginAndroidDocumentPicker();
@@ -357,10 +375,17 @@ class _FileManagerPageState extends State<FileManagerPage> {
     final cleanup = widget.fromRemoteSession && !ready
         ? Future<void>.value()
         : model.close();
-    cleanup.whenComplete(() {
-      _ffi.close();
-      _ffi.dialogManager.dismissAll();
-      WakelockManager.disable(_uniqueKey);
+    if (_phoneFiles != null) _stagedUploads.add(_phoneFiles!);
+    cleanup.whenComplete(() async {
+      try {
+        await _ffi.close();
+        for (final selection in _stagedUploads) {
+          await _disposePhoneFiles(selection);
+        }
+      } finally {
+        _ffi.dialogManager.dismissAll();
+        WakelockManager.disable(_uniqueKey);
+      }
     });
     model.jobController.clear();
     super.dispose();
@@ -370,7 +395,9 @@ class _FileManagerPageState extends State<FileManagerPage> {
   Widget build(BuildContext context) {
     final page = WillPopScope(
       onWillPop: () async {
-        if (selectMode.value != SelectMode.none) {
+        if (_phoneFiles != null) {
+          _cancelPhoneUpload();
+        } else if (selectMode.value != SelectMode.none) {
           if (!selectMode.value.eq(showLocal)) {
             setState(() => showLocal = selectMode.value == SelectMode.local);
           } else {
@@ -411,8 +438,9 @@ class _FileManagerPageState extends State<FileManagerPage> {
               ),
             ],
             selected: {showLocal},
-            onSelectionChanged: (selection) =>
-                setState(() => showLocal = selection.single),
+            onSelectionChanged: _phoneFiles == null
+                ? (selection) => setState(() => showLocal = selection.single)
+                : null,
           ),
           actions: [
             PopupMenuButton<String>(
@@ -608,16 +636,27 @@ class _FileManagerPageState extends State<FileManagerPage> {
                 }),
           ],
         ),
-        body: IndexedStack(
-          index: showLocal ? 0 : 1,
+        body: Column(
           children: [
-            FileManagerView(
-              controller: model.localController,
-              selectMode: selectMode,
-            ),
-            FileManagerView(
-              controller: model.remoteController,
-              selectMode: selectMode,
+            if (isAndroid) _phoneTransferActions(),
+            if (_phonePickerActive && _phoneBatch == null)
+              const LinearProgressIndicator(),
+            Expanded(
+              child: IndexedStack(
+                index: showLocal ? 0 : 1,
+                children: [
+                  FileManagerView(
+                    controller: model.localController,
+                    selectMode: selectMode,
+                  ),
+                  FileManagerView(
+                    controller: model.remoteController,
+                    selectMode: selectMode,
+                    chooseFolder: _phoneFiles != null,
+                    browseWhileSelecting: isAndroid,
+                  ),
+                ],
+              ),
             ),
           ],
         ),
@@ -632,6 +671,303 @@ class _FileManagerPageState extends State<FileManagerPage> {
     );
   }
 
+  Widget _phoneTransferActions() {
+    final enabled =
+        !_phonePickerActive && _phoneFiles == null && _phoneBatch == null;
+    final remote = _ffi.ffiModel.isPeerAndroid ? 'Remote' : 'Remote Computer';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: _phoneTransferAction(
+              Icons.upload_outlined,
+              'Send',
+              'Local',
+              remote,
+              enabled ? _pickFilesToSend : null,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: _phoneTransferAction(
+              Icons.download_outlined,
+              'Download',
+              remote,
+              'Local',
+              enabled ? _chooseRemoteFiles : null,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _phoneTransferAction(IconData icon, String label, String from,
+      String to, VoidCallback? onPressed) {
+    return OutlinedButton.icon(
+      onPressed: onPressed,
+      icon: Icon(icon),
+      label: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(translate(label)),
+            Text(
+              '${translate(from)} → ${translate(to)}',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickFilesToSend() async {
+    if (_phonePickerActive) return;
+    setState(() => _phonePickerActive = true);
+    try {
+      final selection =
+          await _runAndroidDocumentPicker(() => pickPhoneFiles(_ffi));
+      if (selection == null) return;
+      if (!mounted) {
+        await _disposePhoneFiles(selection);
+        return;
+      }
+      _clearSelection();
+      setState(() {
+        _phoneFiles = selection;
+        showLocal = false;
+      });
+    } on FormatException catch (error) {
+      if (mounted) showToast(error.message);
+    } catch (error) {
+      debugPrint('Could not prepare phone files: $error');
+      if (mounted) showToast(translate('Failed'));
+    } finally {
+      if (mounted) setState(() => _phonePickerActive = false);
+    }
+  }
+
+  void _chooseRemoteFiles() {
+    _clearSelection();
+    setState(() {
+      showLocal = false;
+      selectMode.value = SelectMode.remote;
+    });
+    final remote = model.remoteController;
+    if (remote.options.value.isWindows && remote.directory.value.path != '/') {
+      remote.openDirectory('/');
+    }
+  }
+
+  Future<void> _disposePhoneFiles(PhoneFileSelection selection) async {
+    try {
+      await selection.dispose();
+    } catch (error) {
+      debugPrint('Could not remove staged phone files: $error');
+    }
+  }
+
+  void _cancelPhoneUpload() {
+    final selection = _phoneFiles;
+    if (selection == null) return;
+    setState(() => _phoneFiles = null);
+    unawaited(_disposePhoneFiles(selection));
+  }
+
+  Widget _phoneUploadBar(PhoneFileSelection selection) {
+    final remote = model.remoteController;
+    final destination = remote.directoryData();
+    final path = destination.directory.path;
+    final hasFolder =
+        path.isNotEmpty && !(destination.options.isWindows && path == '/');
+    final count = selection.items.items.length;
+    return BottomSheetBody(
+      leading: const Icon(Icons.folder_open),
+      title: '${translate('Choose folder')} · ${translate('Remote')}',
+      text: hasFolder
+          ? '$path · $count ${translate('files')}'
+          : '$count ${translate('files')}',
+      onCanceled: _cancelPhoneUpload,
+      actions: [
+        FilledButton(
+          onPressed: hasFolder
+              ? () => _startPhoneTransfer(
+                  model.localController, selection.items, destination,
+                  upload: selection)
+              : null,
+          child: Text(translate('Send')),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _chooseDownloadFolder(SelectedItems selection) async {
+    if (_phonePickerActive || _phoneBatch != null || selection.items.isEmpty) {
+      return;
+    }
+    final files = SelectedItems(isLocal: false);
+    files.items.addAll(selection.items);
+    setState(() => _phonePickerActive = true);
+    try {
+      final folder = widget.fromRemoteSession
+          ? await _runAndroidDocumentPicker(AndroidDocuments.selectFolder)
+          : await AndroidDocuments.selectFolder();
+      final path = folder?['path'] as String?;
+      if (!mounted || path == null) return;
+      await _startPhoneTransfer(
+        model.remoteController,
+        files,
+        DirectoryData(
+          FileDirectory()..path = path,
+          model.localController.options.value,
+        ),
+      );
+    } catch (error) {
+      debugPrint('Could not choose a download folder: $error');
+      if (mounted) showToast(translate('Failed'));
+    } finally {
+      if (mounted) setState(() => _phonePickerActive = false);
+    }
+  }
+
+  Future<void> _startPhoneTransfer(
+    FileController source,
+    SelectedItems files,
+    DirectoryData destination, {
+    PhoneFileSelection? upload,
+  }) async {
+    if (_phoneBatch != null || files.items.isEmpty) return;
+    final batch = _PhoneTransferBatch(destination.directory.path, upload: upload);
+    if (upload != null) _stagedUploads.add(upload);
+    _clearSelection();
+    setState(() {
+      _phoneFiles = null;
+      _phoneBatch = batch;
+    });
+    try {
+      await source.sendFiles(
+        files,
+        destination,
+        onJobCreated: (id, entry) => batch.files[id] = entry,
+      );
+    } catch (error) {
+      debugPrint('Could not start the file transfer: $error');
+      batch.dispatchFailed = true;
+    } finally {
+      if (mounted) setState(() => batch.dispatching = false);
+    }
+  }
+
+  Widget _phoneTransferProgress(_PhoneTransferBatch batch) {
+    final jobs = model.jobController.jobTable
+        .where((job) => batch.files.containsKey(job.id))
+        .toList();
+    final running = jobs.firstWhereOrNull((job) =>
+        job.state == JobState.inProgress || job.state == JobState.paused);
+    final direction = translate(batch.isDownload ? 'Download' : 'Send');
+    if (running != null || batch.dispatching) {
+      final file = running == null ? null : batch.files[running.id];
+      final progress = running == null || running.totalSize <= 0
+          ? ''
+          : '${running.percentText} · ';
+      return BottomSheetBody(
+        leading: const SizedBox.square(
+          dimension: 24,
+          child: CircularProgressIndicator(strokeWidth: 3),
+        ),
+        title: direction,
+        text: running == null
+            ? translate('Waiting')
+            : '${file?.name ?? ''} · $progress${readableFileSize(running.speed)}/s',
+        onCanceled: running == null || batch.canceled
+            ? null
+            : () => _cancelPhoneTransfer(batch, running.id),
+      );
+    }
+
+    final completed = jobs
+        .where((job) => job.state == JobState.done && job.err.isEmpty)
+        .map((job) => batch.files[job.id]!)
+        .toList();
+    final allSucceeded =
+        completed.isNotEmpty && completed.length == batch.files.length;
+    final destination = AndroidDocuments.displayPath(batch.destination);
+    final failure = jobs.firstWhereOrNull((job) => job.state == JobState.error);
+    final detail = completed.isEmpty && failure?.err.isNotEmpty == true
+        ? translate(failure!.err)
+        : destination;
+    final result = batch.canceled
+        ? translate('Cancel')
+        : translate(
+            allSucceeded && !batch.dispatchFailed ? 'Successful' : 'Failed');
+    return BottomSheetBody(
+      leading: Icon(
+          allSucceeded ? Icons.check_circle_outline : Icons.info_outline),
+      title: '$direction · $result',
+      text: '${completed.length}/${batch.files.length} ${translate('files')}'
+          ' · $detail',
+      onCanceled: () => _dismissPhoneTransfer(batch),
+      cancelLabel: translate('Close'),
+      actions: [
+        if (batch.isDownload && completed.isNotEmpty)
+          TextButton(
+            onPressed: () => _openDownloadedFiles(batch, completed),
+            child: Text(translate('Open')),
+          ),
+      ],
+    );
+  }
+
+  Future<void> _cancelPhoneTransfer(_PhoneTransferBatch batch, int id) async {
+    setState(() => batch.canceled = true);
+    await model.jobController.cancelTransferConflictBatch(id);
+  }
+
+  void _dismissPhoneTransfer(_PhoneTransferBatch batch) {
+    if (!identical(_phoneBatch, batch)) return;
+    model.jobController.jobTable.removeWhere(
+      (job) => batch.files.containsKey(job.id),
+    );
+    setState(() => _phoneBatch = null);
+    final upload = batch.upload;
+    if (upload != null && !batch.canceled) {
+      _stagedUploads.remove(upload);
+      unawaited(_disposePhoneFiles(upload));
+    }
+  }
+
+  Future<void> _openDownloadedFiles(
+      _PhoneTransferBatch batch, List<Entry> completed) async {
+    if (completed.length == 1 && completed.single.isFile) {
+      final path = PathUtil.join(batch.destination, completed.single.name, false);
+      try {
+        final opened = await _ffi
+            .invokeMethodWithResult<bool>('document_view', {'path': path});
+        if (opened == true) {
+          if (mounted) _dismissPhoneTransfer(batch);
+          return;
+        }
+      } catch (error) {
+        debugPrint('Could not open the downloaded file: $error');
+      }
+    }
+    if (!mounted || !identical(_phoneBatch, batch)) return;
+    final local = model.localController;
+    final previousHome = local.homePath;
+    local.homePath = batch.destination;
+    final opened = await local.openDirectory(batch.destination, isBack: true);
+    if (opened && mounted && identical(_phoneBatch, batch)) {
+      local.history.clear();
+      setState(() => showLocal = true);
+      _dismissPhoneTransfer(batch);
+    } else {
+      local.homePath = previousHome;
+    }
+  }
+
   void _clearSelection() {
     model.localController.selectedItems.clear();
     model.remoteController.selectedItems.clear();
@@ -640,6 +976,10 @@ class _FileManagerPageState extends State<FileManagerPage> {
 
   Widget _transferBar() {
     return Obx(() {
+      final phoneFiles = _phoneFiles;
+      if (phoneFiles != null) return _phoneUploadBar(phoneFiles);
+      final phoneBatch = _phoneBatch;
+      if (phoneBatch != null) return _phoneTransferProgress(phoneBatch);
       if (selectMode.value != SelectMode.none) {
         final source = selectMode.value == SelectMode.local
             ? model.localController
@@ -702,6 +1042,23 @@ class _FileManagerPageState extends State<FileManagerPage> {
     final hasFolder = path.isNotEmpty &&
         !(destination.options.isWindows && path == '/');
     final describeSelection = '$count ${translate('items')}';
+    if (isAndroid && !source.isLocal) {
+      return BottomSheetBody(
+        leading: const Icon(Icons.download_outlined),
+        title: '${translate('Download')} · ${translate('Remote')} → ${translate('Local')}',
+        text: count == 0 ? translate('Select') : describeSelection,
+        onCanceled: _clearSelection,
+        actions: [
+          if (!atDestination) _selectionActions(source, count),
+          FilledButton(
+            onPressed: count == 0 || _phonePickerActive
+                ? null
+                : () => _chooseDownloadFolder(items),
+            child: Text(translate('Download')),
+          ),
+        ],
+      );
+    }
 
     return BottomSheetBody(
       leading: Icon(atDestination ? Icons.folder_open : Icons.check),
@@ -802,8 +1159,15 @@ class _FileManagerPageState extends State<FileManagerPage> {
 class FileManagerView extends StatefulWidget {
   final FileController controller;
   final Rx<SelectMode> selectMode;
+  final bool chooseFolder;
+  final bool browseWhileSelecting;
 
-  FileManagerView({required this.controller, required this.selectMode});
+  FileManagerView({
+    required this.controller,
+    required this.selectMode,
+    this.chooseFolder = false,
+    this.browseWhileSelecting = false,
+  });
 
   @override
   State<StatefulWidget> createState() => _FileManagerViewState();
@@ -846,7 +1210,10 @@ class _FileManagerViewState extends State<FileManagerView> {
     return Column(children: [
       headTools(),
       Expanded(child: Obx(() {
-        final entries = controller.directory.value.entries;
+        final directoryEntries = controller.directory.value.entries;
+        final entries = widget.chooseFolder
+            ? directoryEntries.where((entry) => !entry.isFile).toList()
+            : directoryEntries;
         final mode = widget.selectMode.value;
         final showCheckBox = mode.eq(isLocal);
         final selectedEntries = _selectedItems.items.toSet();
@@ -886,7 +1253,7 @@ class _FileManagerViewState extends State<FileManagerView> {
                         "${entries[index].lastModified().toString().replaceAll(".000", "")}   $sizeStr",
                         style: TextStyle(fontSize: 12, color: MyTheme.darkGray),
                       ),
-                trailing: entries[index].isDrive
+                trailing: entry.isDrive || widget.chooseFolder
                     ? null
                     : showCheckBox
                         ? Checkbox(
@@ -944,19 +1311,25 @@ class _FileManagerViewState extends State<FileManagerView> {
                               }
                             }),
                 onTap: () {
-                  if (showCheckBox) {
+                  if (entry.isDrive) {
+                    controller.openDirectory('${entry.name}\\');
+                  } else if (entry.isDirectory &&
+                      (widget.chooseFolder ||
+                          widget.browseWhileSelecting ||
+                          !showCheckBox)) {
+                    controller.openDirectory(entry.path);
+                  } else if (showCheckBox) {
                     if (selected) {
                       _selectedItems.remove(entries[index]);
                     } else {
                       _selectedItems.add(entry);
                     }
-                  } else if (entry.isDirectory || entry.isDrive) {
-                    controller.openDirectory(entry.path);
-                  } else if (mode == SelectMode.none) {
+                  } else if (mode == SelectMode.none && !widget.chooseFolder) {
                     _selectEntry(entry);
                   }
                 },
                 onLongPress: entry.isDrive ||
+                        widget.chooseFolder ||
                         (mode != SelectMode.none && !showCheckBox)
                     ? null
                     : () => _selectEntry(entry),
@@ -982,6 +1355,18 @@ class _FileManagerViewState extends State<FileManagerView> {
   Widget headTools() => Container(
           child: Row(
         children: [
+          if (!isLocal)
+            Obx(() {
+              final path = controller.directory.value.path;
+              if (path.isEmpty || !controller.options.value.isWindows) {
+                return const SizedBox.shrink();
+              }
+              return TextButton(
+                onPressed:
+                    path == '/' ? null : () => controller.openDirectory('/'),
+                child: Text(translate('This PC')),
+              );
+            }),
           Expanded(child: Obx(() {
             final home = controller.options.value.home;
             final isWindows = controller.options.value.isWindows;
@@ -989,8 +1374,9 @@ class _FileManagerViewState extends State<FileManagerView> {
               items: getPathBreadCrumbItems(controller.shortPath, isWindows,
                   () => controller.goToHomeDirectory(), (list) {
                 var path = "";
-                if (home.startsWith(list[0])) {
-                  // absolute path
+                final pathContext =
+                    isWindows ? PathUtil.windowsContext : PathUtil.posixContext;
+                if (pathContext.isAbsolute(list.first)) {
                   for (var item in list) {
                     path = PathUtil.join(path, item, isWindows);
                   }
@@ -1091,13 +1477,15 @@ class BottomSheetBody extends StatelessWidget {
     required this.title,
     required this.text,
     required this.onCanceled,
+    this.cancelLabel,
     this.actions = const [],
   });
 
   final Widget leading;
   final String title;
   final String text;
-  final VoidCallback onCanceled;
+  final VoidCallback? onCanceled;
+  final String? cancelLabel;
   final List<Widget> actions;
 
   @override
@@ -1130,11 +1518,17 @@ class BottomSheetBody extends StatelessWidget {
                 ),
               ),
               ...actions,
-              IconButton(
-                tooltip: translate('Cancel'),
-                icon: const Icon(Icons.close),
-                onPressed: onCanceled,
-              ),
+              if (cancelLabel != null)
+                TextButton(
+                  onPressed: onCanceled,
+                  child: Text(cancelLabel!),
+                )
+              else
+                IconButton(
+                  tooltip: translate('Cancel'),
+                  icon: const Icon(Icons.close),
+                  onPressed: onCanceled,
+                ),
             ],
           ),
         ),

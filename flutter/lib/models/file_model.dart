@@ -636,7 +636,10 @@ class FileController {
 
   /// sendFiles from current side (FileController.isLocal) to other side (SelectedItems).
   Future<void> sendFiles(
-      SelectedItems items, DirectoryData otherSideData) async {
+    SelectedItems items,
+    DirectoryData otherSideData, {
+    void Function(int id, Entry entry)? onJobCreated,
+  }) async {
     /// ignore wrong items side status
     if (items.isLocal != isLocal) {
       return;
@@ -652,6 +655,7 @@ class FileController {
     final transferJobIds = <int>[];
     for (var from in items.items) {
       final jobID = jobController.addTransferJob(from, isRemoteToLocal);
+      onJobCreated?.call(jobID, from);
       // Keep this check before PathUtil.join: Rust does not receive the selected
       // root separately, and Web transfers bypass Rust validation.
       if (isRemoteToLocal &&
