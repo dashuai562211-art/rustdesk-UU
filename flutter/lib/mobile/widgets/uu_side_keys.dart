@@ -54,7 +54,56 @@ final _availableKeys = <String>{
     if (key.value.startsWith('VK_') || key.value == 'Apps') key.value,
 };
 
+const _leftPanelKeys = [
+  'VK_ESCAPE',
+  'VK_CONTROL',
+  'VK_SHIFT',
+  'VK_MENU',
+  'Meta',
+  'VK_RETURN',
+  'VK_BACK',
+  'VK_DELETE',
+];
+
+const _leftPanelCommands = {
+  '微信截图': CustomShortcut(name: '微信截图', ctrl: true, alt: true, key: 'VK_A'),
+  'Copy': CustomShortcut(name: 'Copy', ctrl: true, key: 'VK_C'),
+  'Paste': CustomShortcut(name: 'Paste', ctrl: true, key: 'VK_V'),
+  'Undo': CustomShortcut(name: 'Undo', ctrl: true, key: 'VK_Z'),
+  'Select All': CustomShortcut(name: 'Select All', ctrl: true, key: 'VK_A'),
+  'Switch window': CustomShortcut(name: 'Switch window', alt: true, key: 'VK_TAB'),
+  'Task Manager': CustomShortcut(
+      name: 'Task Manager', ctrl: true, shift: true, key: 'VK_ESCAPE'),
+};
+
+const _leftPanelLayoutOption = 'uu-left-panel-layout';
+final _leftPanelDefaults = [..._leftPanelKeys, ..._leftPanelCommands.keys];
+final _leftPanelLayout = ValueNotifier<List<String>>(_loadLeftPanelLayout());
 final _sideKeys = ValueNotifier<List<String>>(_loadSideKeys());
+
+List<String> _loadLeftPanelLayout() {
+  final raw = bind.mainGetLocalOption(key: _leftPanelLayoutOption);
+  if (raw.isNotEmpty) {
+    try {
+      final items = jsonDecode(raw);
+      if (items is List) {
+        return List.unmodifiable(items
+            .whereType<String>()
+            .where(_leftPanelDefaults.contains)
+            .toSet());
+      }
+    } on FormatException catch (error) {
+      debugPrint('Failed to load left panel layout: $error');
+    }
+  }
+  return _leftPanelDefaults;
+}
+
+Future<void> _saveLeftPanelLayout(List<String> items) {
+  _leftPanelLayout.value = List.unmodifiable(items);
+  return bind.mainSetLocalOption(
+      key: _leftPanelLayoutOption, value: jsonEncode(items));
+}
 
 List<String> _loadSideKeys() {
   final raw = bind.mainGetLocalOption(key: _sideKeysOption);
@@ -119,6 +168,7 @@ class UuSideKeys extends StatefulWidget {
   final VoidCallback? onHideIme;
 
   final VoidCallback onAddCommand;
+  final VoidCallback onCollapse;
 
   const UuSideKeys({
     Key? key,
@@ -128,6 +178,7 @@ class UuSideKeys extends StatefulWidget {
     required this.showShortcuts,
     required this.onPcKeyboard,
     required this.onAddCommand,
+    required this.onCollapse,
     this.onHideIme,
   }) : super(key: key);
 
@@ -220,8 +271,8 @@ class _UuSideKeysState extends State<UuSideKeys> {
           active: _editing,
           width: width,
           tooltip: _editing ? translate('OK') : translate('Edit')),
-      if (widget.onHideIme != null)
-        _btn('', widget.onHideIme!,
+      if (widget.vertical || widget.onHideIme != null)
+        _btn('', widget.onHideIme,
             icon: Icons.keyboard_hide_outlined,
             width: width,
             tooltip: translate('Hide keyboard')),
@@ -324,6 +375,64 @@ class _UuSideKeysState extends State<UuSideKeys> {
     );
   }
 
+  List<Widget> _leftPanelButtons(
+      List<String> layout, Iterable<String> allowed, double width) {
+    final missing = allowed.where((item) => !layout.contains(item)).toList();
+    return [
+      if (_editing && missing.isNotEmpty)
+        _btn('', () => _addLeftPanelItem(missing),
+            icon: Icons.add, width: width, tooltip: translate('Add')),
+      for (final item in layout.where(allowed.contains))
+        _leftPanelButton(item, width),
+    ];
+  }
+
+  Future<void> _addLeftPanelItem(List<String> choices) async {
+    final selected = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text(translate('Add')),
+        children: [
+          for (final item in choices)
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(context).pop(item),
+              child: Text(_leftPanelCommands[item]
+                      ?.displayName(isMac: widget.isMac) ??
+                  _sideKeyLabel(item, isMac: widget.isMac)),
+            ),
+        ],
+      ),
+    );
+    final layout = _leftPanelLayout.value;
+    if (selected != null && !layout.contains(selected)) {
+      await _saveLeftPanelLayout([...layout, selected]);
+    }
+  }
+
+  Widget _leftPanelButton(String item, double width) {
+    final command = _leftPanelCommands[item];
+    final button = command == null
+        ? _keyButton(item, width: width)
+        : _btn(
+            command.displayName(isMac: widget.isMac),
+            _editing ? null : () => sendCustomShortcut(_im, command),
+            width: width,
+            onLongPress: _editing ? null : _toggleEditing,
+          );
+    if (!_editing) return button;
+    return _editableKey(
+      item,
+      button,
+      onDelete: () => _saveLeftPanelLayout(
+          _leftPanelLayout.value.where((entry) => entry != item).toList()),
+      onMove: (source) {
+        if (_leftPanelCommands.containsKey(source) == (command != null)) {
+          _moveItem(source, item, _leftPanelLayout.value, _saveLeftPanelLayout);
+        }
+      },
+    );
+  }
+
   void _moveItem<T>(
       T source, T target, List<T> items, ValueChanged<List<T>> save) {
     final from = items.indexOf(source);
@@ -356,16 +465,30 @@ class _UuSideKeysState extends State<UuSideKeys> {
         color: _kPanelColor,
         child: SizedBox(
           width: kUuSideKeysColumnWidth,
-          child: ListView(
-            padding: const EdgeInsets.all(3),
+          child: Column(
             children: [
-              Wrap(children: _actions(width: half)),
-              const Divider(color: Colors.white12, height: 8),
-              Wrap(children: _keys(width: half)),
-              if (widget.showShortcuts) ...[
-                const Divider(color: Colors.white12, height: 8),
-                ..._shortcuts(width: inner - 4),
-              ],
+              Expanded(
+                child: ValueListenableBuilder<List<String>>(
+                  valueListenable: _leftPanelLayout,
+                  builder: (context, layout, _) => ListView(
+                    padding: const EdgeInsets.all(3),
+                    children: [
+                      Wrap(children: _actions(width: half)),
+                      const Divider(color: Colors.white12, height: 8),
+                      Wrap(
+                          children:
+                              _leftPanelButtons(layout, _leftPanelKeys, half)),
+                      if (widget.showShortcuts) ...[
+                        const Divider(color: Colors.white12, height: 8),
+                        ..._leftPanelButtons(
+                            layout, _leftPanelCommands.keys, inner - 4),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              _btn(translate('Hide toolbar'), widget.onCollapse,
+                  width: inner - 4),
             ],
           ),
         ),
@@ -408,6 +531,23 @@ class _UuSideKeysState extends State<UuSideKeys> {
       ),
     );
   }
+}
+
+class UuSideKeysExpandButton extends StatelessWidget {
+  const UuSideKeysExpandButton({super.key, required this.onPressed});
+
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => Material(
+        color: _kPanelColor,
+        borderRadius: const BorderRadius.only(topRight: Radius.circular(8)),
+        child: IconButton(
+          tooltip: translate('Show Toolbar'),
+          onPressed: onPressed,
+          icon: const Icon(Icons.chevron_right, color: Colors.white),
+        ),
+      );
 }
 
 class UuEditableKeyTile<T extends Object> extends StatefulWidget {

@@ -116,6 +116,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   late bool _lastKeyboardWasSystem =
       bind.mainGetLocalOption(key: kUuOptionKeyboardMode) == 'system';
   bool _editingSideKeys = false;
+  bool _uuSideKeysCollapsed = false;
   bool _uuLandscape = false;
   double _uuToolbarExtent = 0;
   double _uuKeyboardExtent = 0;
@@ -637,13 +638,20 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   /// The side keys: always while the phone's keyboard is in use (also with a
   /// floating keyboard on tablets, which reports no inset), otherwise when
   /// pinned and the toolbar is shown.
-  bool get _uuSideKeysVisible {
+  bool get _uuSideKeysAvailable {
     if (isWebDesktop || _showPcKeyboard || _showGestureHelp) return false;
     final m = gFFI.ffiModel;
     if (m.viewOnly || !m.keyboard) return false;
     if (m.pi.isSet.isFalse || m.waitForFirstImage.isTrue) return false;
     if (_showEdit) return true;
     return uuSideKeysPinned.value && _showBar && !m.isPeerAndroid;
+  }
+
+  bool get _uuSideKeysVisible =>
+      (!_uuLandscape || !_uuSideKeysCollapsed) && _uuSideKeysAvailable;
+
+  void _toggleUuSideKeys() {
+    setState(() => _uuSideKeysCollapsed = !_uuSideKeysCollapsed);
   }
 
   /// The side keys, the connection info and the drag bar. The side keys use
@@ -677,7 +685,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           bottom: _uuLandscape ? 0 : null,
           child: SafeArea(
             right: !_uuLandscape,
-            bottom: false,
+            bottom: _uuLandscape,
             child: UuSideKeys(
               inputModel: inputModel,
               isMac: isMac,
@@ -686,7 +694,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               onPcKeyboard: _openPcKeyboard,
               onHideIme: _showEdit ? _hideSystemKeyboard : null,
               onAddCommand: _addSideCommand,
+              onCollapse: _toggleUuSideKeys,
             ),
+          ),
+        ),
+      if (_uuLandscape && _uuSideKeysCollapsed && _uuSideKeysAvailable)
+        Positioned(
+          left: 0,
+          bottom: 0,
+          child: SafeArea(
+            top: false,
+            right: false,
+            child: UuSideKeysExpandButton(onPressed: _toggleUuSideKeys),
           ),
         ),
       Positioned(
