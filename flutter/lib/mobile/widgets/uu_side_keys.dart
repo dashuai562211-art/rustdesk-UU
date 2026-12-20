@@ -76,6 +76,26 @@ const _leftPanelCommands = {
       name: 'Task Manager', ctrl: true, shift: true, key: 'VK_ESCAPE'),
 };
 
+// Combinations added on the left panel live in its layout as this prefix
+// followed by the combination's JSON.
+const _leftPanelComboPrefix = 'combo:';
+
+String _leftPanelComboItem(CustomShortcut combo) =>
+    _leftPanelComboPrefix + jsonEncode(combo.toJson());
+
+CustomShortcut? _leftPanelCommand(String item) {
+  final preset = _leftPanelCommands[item];
+  if (preset != null || !item.startsWith(_leftPanelComboPrefix)) return preset;
+  try {
+    return CustomShortcut.fromJson(
+        jsonDecode(item.substring(_leftPanelComboPrefix.length)));
+  } on FormatException {
+    return null;
+  }
+}
+
+bool _isLeftPanelKey(String item) => _availableKeys.contains(item);
+
 const _leftPanelLayoutOption = 'uu-left-panel-layout';
 final _leftPanelDefaults = [..._leftPanelKeys, ..._leftPanelCommands.keys];
 final _leftPanelLayout = ValueNotifier<List<String>>(_loadLeftPanelLayout());
@@ -89,7 +109,8 @@ List<String> _loadLeftPanelLayout() {
       if (items is List) {
         return List.unmodifiable(items
             .whereType<String>()
-            .where(_leftPanelDefaults.contains)
+            .where((item) =>
+                _isLeftPanelKey(item) || _leftPanelCommand(item) != null)
             .toSet());
       }
     } on FormatException catch (error) {
@@ -170,6 +191,9 @@ class UuSideKeys extends StatefulWidget {
   final VoidCallback onAddCommand;
   final VoidCallback onCollapse;
 
+  /// Asks for a new key combination for the left panel; null offers none.
+  final Future<CustomShortcut?> Function()? onPickCombo;
+
   const UuSideKeys({
     Key? key,
     required this.inputModel,
@@ -180,6 +204,7 @@ class UuSideKeys extends StatefulWidget {
     required this.onAddCommand,
     required this.onCollapse,
     this.onHideIme,
+    this.onPickCombo,
   }) : super(key: key);
 
   /// Height of the band in portrait.
@@ -375,24 +400,33 @@ class _UuSideKeysState extends State<UuSideKeys> {
     );
   }
 
-  List<Widget> _leftPanelButtons(
-      List<String> layout, Iterable<String> allowed, double width) {
-    final missing = allowed.where((item) => !layout.contains(item)).toList();
+  List<Widget> _leftPanelButtons(List<String> layout, double width,
+      {required bool commands}) {
+    final missing = (commands ? _leftPanelCommands.keys : _availableKeys)
+        .where((item) => !layout.contains(item))
+        .toList();
+    final combo = commands && widget.onPickCombo != null;
     return [
-      if (_editing && missing.isNotEmpty)
-        _btn('', () => _addLeftPanelItem(missing),
+      if (_editing && (combo || missing.isNotEmpty))
+        _btn('', () => _addLeftPanelItem(missing, combo: combo),
             icon: Icons.add, width: width, tooltip: translate('Add')),
-      for (final item in layout.where(allowed.contains))
-        _leftPanelButton(item, width),
+      for (final item in layout)
+        if (_isLeftPanelKey(item) != commands) _leftPanelButton(item, width),
     ];
   }
 
-  Future<void> _addLeftPanelItem(List<String> choices) async {
-    final selected = await showDialog<String>(
+  Future<void> _addLeftPanelItem(List<String> choices,
+      {bool combo = false}) async {
+    var selected = await showDialog<String>(
       context: context,
       builder: (context) => SimpleDialog(
         title: Text(translate('Add')),
         children: [
+          if (combo)
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(context).pop(_leftPanelComboPrefix),
+              child: Text(translate('Custom key combination')),
+            ),
           for (final item in choices)
             SimpleDialogOption(
               onPressed: () => Navigator.of(context).pop(item),
@@ -403,6 +437,10 @@ class _UuSideKeysState extends State<UuSideKeys> {
         ],
       ),
     );
+    if (selected == _leftPanelComboPrefix) {
+      final picked = await widget.onPickCombo?.call();
+      selected = picked == null ? null : _leftPanelComboItem(picked);
+    }
     final layout = _leftPanelLayout.value;
     if (selected != null && !layout.contains(selected)) {
       await _saveLeftPanelLayout([...layout, selected]);
@@ -410,7 +448,7 @@ class _UuSideKeysState extends State<UuSideKeys> {
   }
 
   Widget _leftPanelButton(String item, double width) {
-    final command = _leftPanelCommands[item];
+    final command = _leftPanelCommand(item);
     final button = command == null
         ? _keyButton(item, width: width)
         : _btn(
@@ -426,7 +464,7 @@ class _UuSideKeysState extends State<UuSideKeys> {
       onDelete: () => _saveLeftPanelLayout(
           _leftPanelLayout.value.where((entry) => entry != item).toList()),
       onMove: (source) {
-        if (_leftPanelCommands.containsKey(source) == (command != null)) {
+        if (_isLeftPanelKey(source) == (command == null)) {
           _moveItem(source, item, _leftPanelLayout.value, _saveLeftPanelLayout);
         }
       },
@@ -476,12 +514,12 @@ class _UuSideKeysState extends State<UuSideKeys> {
                       Wrap(children: _actions(width: half)),
                       const Divider(color: Colors.white12, height: 8),
                       Wrap(
-                          children:
-                              _leftPanelButtons(layout, _leftPanelKeys, half)),
+                          children: _leftPanelButtons(layout, half,
+                              commands: false)),
                       if (widget.showShortcuts) ...[
                         const Divider(color: Colors.white12, height: 8),
-                        ..._leftPanelButtons(
-                            layout, _leftPanelCommands.keys, inner - 4),
+                        ..._leftPanelButtons(layout, inner - 4,
+                            commands: true),
                       ],
                     ],
                   ),

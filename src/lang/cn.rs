@@ -898,5 +898,12 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Show shortcut panel", "显示快捷键栏"),
         ("Keys and quick commands in the empty space above the screen (portrait) or to its left (landscape)", "竖屏放在画面上方、横屏放在画面左侧的空白处，包含常用按键和快捷指令"),
         ("Drag the bar at the top", "拖动顶部横条"),
+        ("Custom key combination", "自定义组合键"),
+        ("Scheduled shutdown", "定时关机"),
+        ("{} h", "{} 小时"),
+        ("Cancel scheduled shutdown", "取消定时关机"),
+        ("The command is typed into the Run box (Win+R), so the computer must be unlocked. A new time replaces the old one.", "通过运行窗口（Win+R）输入关机命令，电脑需处于解锁状态；重新设置会替换之前的定时"),
+        ("Shutdown in {} sent", "已发送：{}后关机"),
+        ("Cancel shutdown sent", "已发送取消定时关机命令"),
     ].iter().cloned().collect();
 }

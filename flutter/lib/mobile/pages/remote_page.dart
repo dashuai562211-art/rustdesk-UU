@@ -695,6 +695,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               onHideIme: _showEdit ? _hideSystemKeyboard : null,
               onAddCommand: _addSideCommand,
               onCollapse: _toggleUuSideKeys,
+              onPickCombo: _pickSideCombo,
             ),
           ),
         ),
@@ -778,6 +779,32 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       await gFFI.invokeMethod("enable_soft_keyboard", true);
       if (!mounted) return;
       await editCustomShortcut(
+        context,
+        isMac: gFFI.ffiModel.pi.platform == kPeerPlatformMacOS,
+      );
+    } finally {
+      _editingSideKeys = false;
+      if (mounted) {
+        if (_showEdit) {
+          _mobileFocusNode.requestFocus();
+        } else {
+          _disableAndroidSoftKeyboard();
+          _physicalFocusNode.requestFocus();
+          SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
+        }
+      }
+    }
+  }
+
+  Future<CustomShortcut?> _pickSideCombo() async {
+    if (_editingSideKeys) return null;
+    _editingSideKeys = true;
+    _timer?.cancel();
+    _mobileFocusNode.unfocus();
+    try {
+      await gFFI.invokeMethod("enable_soft_keyboard", true);
+      if (!mounted) return null;
+      return await pickCustomShortcut(
         context,
         isMac: gFFI.ffiModel.pi.platform == kPeerPlatformMacOS,
       );

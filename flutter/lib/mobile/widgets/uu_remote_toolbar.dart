@@ -6,6 +6,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/mobile/widgets/uu_scheduled_shutdown.dart';
 import 'package:flutter_hbb/mobile/widgets/uu_side_keys.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -783,6 +784,12 @@ class _UuOperationPanelState extends State<_UuOperationPanel> {
             if (a.onChat != null)
               _navRow(Icons.chat_bubble_outline, translate('Chat'),
                   _closeThen(a.onChat!)),
+            if (uuScheduledShutdownAvailable(ffi))
+              _navRow(
+                  Icons.power_settings_new,
+                  translate('Scheduled shutdown'),
+                  () => showUuScheduledShutdownDialog(context, ffi.inputModel,
+                      onSend: () => Navigator.of(context).pop())),
             _navRow(Icons.more_horiz, translate('More actions'),
                 _closeThen(a.onMoreActions)),
           ]),

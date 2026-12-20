@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
+import 'package:flutter_hbb/mobile/widgets/custom_shortcuts.dart';
 import 'package:flutter_hbb/mobile/widgets/uu_side_keys.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -14,6 +15,10 @@ class _Binding extends Fake implements RustdeskImpl {
     }
     return '';
   }
+
+  @override
+  Future<void> mainSetLocalOption(
+          {required String key, required String value, dynamic hint}) async {}
 
   @override
   String translate({required String name, required String locale, dynamic hint}) =>
@@ -41,7 +46,8 @@ class _Input extends Fake implements InputModel {
 void main() {
   setUp(() => platformFFI.setBindingForTesting(_Binding()));
 
-  Future<void> showRail(WidgetTester tester, _Input input, double height) {
+  Future<void> showRail(WidgetTester tester, _Input input, double height,
+      {Future<CustomShortcut?> Function()? onPickCombo}) {
     var collapsed = false;
     return tester.pumpWidget(MaterialApp(
       home: Align(
@@ -64,6 +70,7 @@ void main() {
               onPcKeyboard: () {},
               onAddCommand: () {},
               onCollapse: toggle,
+              onPickCombo: onPickCombo,
             );
           }),
         ),
@@ -117,5 +124,30 @@ void main() {
 
     await tester.tap(find.text('微信截图'));
     expect(input.keys, [('VK_A', true, true, false, false)]);
+  });
+
+  // Keep last: the left panel layout is shared by the tests in this file.
+  testWidgets('pencil shows + on the left panel, which adds a key combination',
+      (tester) async {
+    final input = _Input();
+    await showRail(tester, input, 600,
+        onPickCombo: () async =>
+            const CustomShortcut(name: '', ctrl: true, key: 'VK_S'));
+    expect(find.byTooltip('Add'), findsNothing);
+
+    await tester.tap(find.byTooltip('Edit'));
+    await tester.pump();
+    expect(find.byTooltip('Add'), findsNWidgets(2));
+
+    await tester.tap(find.byTooltip('Add').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Custom key combination'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('OK'));
+    await tester.pump();
+
+    await tester.scrollUntilVisible(find.text('Ctrl + S'), 120);
+    await tester.tap(find.text('Ctrl + S'));
+    expect(input.keys, [('VK_S', true, false, false, false)]);
   });
 }

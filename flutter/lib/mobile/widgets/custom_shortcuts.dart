@@ -283,6 +283,18 @@ Future<void> editCustomShortcut(BuildContext context,
   }
 }
 
+/// Opens the editor for a new combination and returns it without saving it.
+Future<CustomShortcut?> pickCustomShortcut(BuildContext context,
+        {bool isMac = false}) =>
+    showModalBottomSheet<CustomShortcut>(
+      context: context,
+      backgroundColor: _kPanelColor,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
+      builder: (context) => _ShortcutEditorSheet(isMac: isMac),
+    );
+
 class _CustomShortcutsSheet extends StatelessWidget {
   final InputModel inputModel;
   final bool isMac;
