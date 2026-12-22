@@ -126,6 +126,9 @@ class _RawTouchGestureDetectorRegionState
   // Mobile mouse mode: hold one finger still for [_kHoldToDragDelay] to press
   // the left button, then move the finger to drag. Lifting releases it.
   static const Duration _kHoldToDragDelay = Duration(milliseconds: 800);
+  // Mobile: a slow second tap is still a double tap. Must stay below
+  // [kLongPressTimeout], or the long press takes the second tap over.
+  static const Duration _kSecondTapHoldTimeout = Duration(milliseconds: 450);
   Timer? _holdToDragTimer;
   bool _holdToDragActive = false;
   Offset _holdToDragOrigin = Offset.zero;
@@ -142,7 +145,9 @@ class _RawTouchGestureDetectorRegionState
   FFI get ffi => widget.ffi;
   FfiModel get ffiModel => widget.ffiModel;
   InputModel get inputModel => widget.inputModel;
-  bool get handleTouch => (isDesktop || isWebDesktop) || ffiModel.touchMode;
+  bool get handleTouch =>
+      !_isMobileMouseMode &&
+      ((isDesktop || isWebDesktop) || ffiModel.touchMode);
   SessionID get sessionId => ffi.sessionId;
   bool get canvasLocked => isMobile && ffi.canvasModel.locked;
   bool get _isMobileMouseMode => isMobile && !ffiModel.touchMode;
@@ -370,6 +375,8 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onDoubleTap() async {
+    // `onLongPressCancel` is not called when another gesture wins the tap.
+    _cancelHoldToDragTimer();
     if (isNotTouchBasedDevice()) {
       return;
     }
@@ -502,6 +509,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onHoldDragStart(DragStartDetails d) async {
+    _cancelHoldToDragTimer();
     lastDeviceKind = d.kind;
     if (isNotTouchBasedDevice()) {
       return;
@@ -782,6 +790,8 @@ class _RawTouchGestureDetectorRegionState
           GestureRecognizerFactoryWithHandlers<HoldTapMoveGestureRecognizer>(
               () => HoldTapMoveGestureRecognizer(),
               (instance) => instance
+                ..secondTapHoldTimeout =
+                    isMobile ? _kSecondTapHoldTimeout : kDoubleTapTimeout
                 ..onHoldDragStart = onHoldDragStart
                 ..onHoldDragUpdate = onHoldDragUpdate
                 ..onHoldDragCancel = onHoldDragCancel

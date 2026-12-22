@@ -208,6 +208,9 @@ class HoldTapMoveGestureRecognizer extends GestureRecognizer {
   GestureDragCancelCallback? onHoldDragCancel;
   GestureDragEndCallback? onHoldDragEnd;
 
+  // How long the second tap may stay still before it becomes a drag.
+  Duration secondTapHoldTimeout = kDoubleTapTimeout;
+
   bool _isStart = false;
 
   Timer? _firstTapUpTimer;
@@ -434,7 +437,7 @@ class HoldTapMoveGestureRecognizer extends GestureRecognizer {
   }
 
   void _startSecondTapDownTimer() {
-    _secondTapDownTimer ??= Timer(kDoubleTapTimeout, _resolve);
+    _secondTapDownTimer ??= Timer(secondTapHoldTimeout, _resolve);
   }
 
   void _stopFirstTapUpTimer() {

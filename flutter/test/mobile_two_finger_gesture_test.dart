@@ -18,6 +18,11 @@ class _Binding extends Fake implements RustdeskImpl {
       {required SessionID sessionId, required String msg, dynamic hint}) async {
     pointerScales.add(jsonDecode(msg)['v']['v'] as num);
   }
+
+  @override
+  String translate(
+          {required String name, required String locale, dynamic hint}) =>
+      '';
 }
 
 class _Peer extends Fake implements FfiModel {
@@ -26,11 +31,17 @@ class _Peer extends Fake implements FfiModel {
 
   @override
   bool get isPeerAndroid => false;
+
+  @override
+  bool get isPeerMobile => false;
 }
 
 class _Cursor extends Fake implements CursorModel {
   @override
   bool isInRemoteRect(Offset pos) => false;
+
+  @override
+  bool shouldBlock(double x, double y) => false;
 }
 
 class _Canvas extends Fake implements CanvasModel {
@@ -47,12 +58,21 @@ class _Canvas extends Fake implements CanvasModel {
 
 class _Input extends Fake implements InputModel {
   final wheelSteps = <int>[];
+  final clicks = <String>[];
 
   @override
   Future<void> scroll(int y) async => wheelSteps.add(y);
 
   @override
-  Future<void> sendMouse(String type, MouseButtons button) async {}
+  Future<void> sendMouse(String type, MouseButtons button) async =>
+      clicks.add('${button.value} $type');
+
+  @override
+  Future<void> tap(MouseButtons button) async =>
+      clicks.add('${button.value} click');
+
+  @override
+  bool shouldIgnoreTouchTap(Offset pos) => false;
 }
 
 class _Session extends Fake implements FFI {
@@ -132,5 +152,50 @@ void main() {
     await first.up();
     await second.up();
     await tester.pump(const Duration(milliseconds: 350));
+  });
+
+  Future<void> press(WidgetTester tester, int milliseconds) async {
+    final finger = await tester.startGesture(const Offset(240, 180));
+    await tester.pump(Duration(milliseconds: milliseconds));
+    await finger.up();
+  }
+
+  for (final secondPress in [60, 400]) {
+    testWidgets('double tap with a $secondPress ms second press only clicks',
+        (tester) async {
+      final (session, _) = await showRemoteScreen(tester);
+      await press(tester, 60);
+      await tester.pump(const Duration(milliseconds: 100));
+      await press(tester, secondPress);
+      await tester.pump(const Duration(seconds: 1));
+
+      expect(session.inputModel.clicks, ['left click', 'left click']);
+      expect(find.byIcon(Icons.open_with), findsNothing);
+    });
+  }
+
+  testWidgets('holding the second tap drags once and releases the button',
+      (tester) async {
+    final (session, _) = await showRemoteScreen(tester);
+    await press(tester, 60);
+    await tester.pump(const Duration(milliseconds: 100));
+    await press(tester, 1000);
+    await tester.pump(const Duration(seconds: 1));
+
+    expect(session.inputModel.clicks, ['left down', 'left up']);
+    expect(find.byIcon(Icons.open_with), findsNothing);
+  });
+
+  testWidgets('holding one finger still starts a drag', (tester) async {
+    final (session, _) = await showRemoteScreen(tester);
+    final finger = await tester.startGesture(const Offset(240, 180));
+    await tester.pump(const Duration(milliseconds: 850));
+    await tester.pump();
+    expect(find.byIcon(Icons.open_with), findsOneWidget);
+    await finger.up();
+    await tester.pump(const Duration(seconds: 1));
+
+    expect(session.inputModel.clicks, ['left down', 'left up']);
+    expect(find.byIcon(Icons.open_with), findsNothing);
   });
 }
